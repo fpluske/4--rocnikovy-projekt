@@ -70,10 +70,11 @@ nebo později přes autentizovaný Quest agent.
 
 - `GET /api/health`
 - `GET /api/auth/status`
+- `GET /api/auth/directory` / `PUT /api/auth/directory` – konfigurace AD/LDAP pro admina
 - `POST /api/auth/setup` – pouze do vytvoření prvního admina
 - `POST /api/auth/login`
 - `POST /api/auth/logout`
-- `GET /api/users` / `POST /api/users` / `DELETE /api/users/{user_id}` – admin
+- `GET /api/users` / `POST /api/users` / `PATCH /api/users/{user_id}` / `DELETE /api/users/{user_id}` – admin
 - `GET /api/devices`
 - `GET /api/updates/latest`
 - `POST /api/devices`
@@ -96,10 +97,21 @@ přihlášení. Session je uložená v HttpOnly cookie a backend kontroluje opr�
 každého dashboard API požadavku; heartbeat, discovery a WebRTC relay zůstávají
 veřejnými transportními endpointy pro Quest agenta. Admin může přidávat a odebírat headsety a spravovat
 uživatele; role `user` může headsety ovládat, ale nemůže měnit jejich seznam.
-Každý přihlášený uživatel si může změnit vlastní heslo. První vytvořený admin
-účet je chráněný proti odstranění.
-Pro produkci nastavte `AUTH_SECRET` na dlouhou náhodnou hodnotu a při HTTPS
-zapněte `AUTH_COOKIE_SECURE=true`.
+Uživatelé s místním účtem si mohou změnit vlastní heslo; heslo adresářového účtu
+spravuje AD/LDAP. První vytvořený admin účet je chráněný proti odstranění.
+Administrátor může v sekci **Uživatelé a přihlášení** nastavit LDAP/Active
+Directory server, Base DN, filtr (s `{username}`), atribut uživatelského jména
+a případný bind účet. Podporuje se `ldaps://` i `ldap://` se StartTLS; TLS
+certifikát serveru se ověřuje. Bind heslo se v databázi ukládá šifrovaně.
+Adresářový účet se založí při prvním úspěšném přihlášení s rolí `user`;
+administrátor může roli změnit. Místní účty zůstávají dostupné. Účet se
+stejným jménem jako existující místní účet nelze automaticky převzít
+adresářovým účtem.
+
+Pro produkci nastavte `AUTH_SECRET` v prostředí Docker Compose na dlouhou
+náhodnou hodnotu, která zůstane stabilní (změna zneplatní relace a znemožní
+dešifrovat uložené LDAP heslo), a při HTTPS zapněte
+`AUTH_COOKIE_SECURE=true`.
 
 Skutečné doručování příkazů agentovi a PostgreSQL jsou navazující kroky.
 Připojení k PostgreSQL lze připravit nastavením `DATABASE_URL`;

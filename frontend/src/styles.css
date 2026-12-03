@@ -47,6 +47,12 @@ button:hover { filter: brightness(.96); }
 .auth-form, .user-form { display: grid; gap: 14px; }
 .auth-form { margin-top: 24px; }
 .user-form { grid-template-columns: 1fr 1fr .7fr auto; align-items: end; }
+.directory-form { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 14px; }
+.directory-form > .primary, .directory-toggle, .directory-help { grid-column: 1 / -1; }
+.directory-toggle { display: flex; align-items: center; gap: 10px; }
+.directory-toggle input { width: 18px; height: 18px; margin: 0; accent-color: #218c83; }
+.directory-help { margin: 0; }
+.directory-help code { padding: 2px 4px; background: var(--button); border-radius: 4px; }
 .password-card { margin-top: 24px; }
 .password-form { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 14px; }
 .users-card { margin-top: 24px; }
@@ -172,6 +178,8 @@ button:hover { filter: brightness(.96); }
   .live-actions { flex-wrap: wrap; justify-content: flex-end; }
   .apps-filters { grid-template-columns: 1fr; }
   .user-form { grid-template-columns: 1fr; }
+  .directory-form { grid-template-columns: 1fr; }
+  .directory-form > .primary, .directory-toggle, .directory-help { grid-column: auto; }
   .password-form { grid-template-columns: 1fr; }
   .user-row { align-items: flex-start; flex-wrap: wrap; }
   .group-row { align-items: stretch; flex-direction: column; }

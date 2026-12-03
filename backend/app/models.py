@@ -62,9 +62,23 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(120), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    auth_source: Mapped[str] = mapped_column(String(20), nullable=False, default="local")
     role: Mapped[UserRole] = mapped_column(String(20), nullable=False, default=UserRole.user)
     is_initial_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class DirectoryAuthConfig(Base):
+    __tablename__ = "directory_auth_config"
+
+    id: Mapped[str] = mapped_column(String(20), primary_key=True, default="default")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    server_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    base_dn: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    user_filter: Mapped[str] = mapped_column(String(500), nullable=False, default="(sAMAccountName={username})")
+    username_attribute: Mapped[str] = mapped_column(String(100), nullable=False, default="sAMAccountName")
+    bind_dn: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    bind_password_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
 
 device_group_members = Table(

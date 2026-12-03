@@ -27,13 +27,39 @@ class UserCreate(BaseModel):
     role: UserRole = UserRole.user
 
 
+class UserRoleUpdate(BaseModel):
+    role: UserRole
+
+
 class UserRead(BaseModel):
     id: str
     username: str
     role: UserRole
+    auth_source: str
     is_initial_admin: bool
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+
+class DirectoryAuthConfigUpdate(BaseModel):
+    enabled: bool = False
+    server_url: str = Field(default="", max_length=500)
+    base_dn: str = Field(default="", max_length=500)
+    user_filter: str = Field(default="(sAMAccountName={username})", min_length=1, max_length=500)
+    username_attribute: str = Field(default="sAMAccountName", min_length=1, max_length=100)
+    bind_dn: str = Field(default="", max_length=500)
+    bind_password: str = Field(default="", max_length=500)
+    clear_bind_password: bool = False
+
+
+class DirectoryAuthConfigRead(BaseModel):
+    enabled: bool
+    server_url: str
+    base_dn: str
+    user_filter: str
+    username_attribute: str
+    bind_dn: str
+    bind_password_configured: bool
 
 
 class AuthStatus(BaseModel):

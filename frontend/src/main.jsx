@@ -344,7 +344,7 @@ function Dashboard({ user, onLogout }) {
   };
 
   return <main>
-    <header><div className="brand"><h1>Orbit Hub</h1></div><div className="header-actions"><span className={`server-connection ${serverStatus}`} aria-label={connectionLabels[serverStatus]} title={connectionLabels[serverStatus]}>{serverStatus === "online" ? "✓" : serverStatus === "offline" ? "×" : "…"}</span><button className="icon-button secondary" onClick={() => setDarkMode((current) => !current)} aria-label={darkMode ? "Přepnout na světlý režim" : "Přepnout na tmavý režim"} title={darkMode ? "Světlý režim" : "Tmavý režim"}>{darkMode ? "☀" : "☾"}</button>{user.role === "admin" && <button className="nav-button secondary" onClick={() => setActiveView((current) => current === "users" ? "dashboard" : "users")}>{activeView === "users" ? "Zařízení" : "Uživatelé"}</button>}<div className="profile-menu"><button className="profile-button" onClick={() => setProfileOpen((current) => !current)} aria-expanded={profileOpen} aria-haspopup="menu" aria-label="Otevřít profil" title="Profil"><span className="profile-avatar">{user.username.slice(0, 1).toUpperCase()}</span></button>{profileOpen && <div className="profile-dropdown" role="menu"><div className="profile-summary"><strong>{user.username}</strong><span>{user.role}</span></div><button role="menuitem" onClick={() => { setPasswordOpen((current) => !current); setProfileOpen(false); }}>Změnit heslo</button><button role="menuitem" onClick={onLogout}>Odhlásit</button></div>}</div></div></header>
+    <header><div className="brand"><h1>Orbit Hub</h1></div><div className="header-actions"><span className={`server-connection ${serverStatus}`} aria-label={connectionLabels[serverStatus]} title={connectionLabels[serverStatus]}>{serverStatus === "online" ? "✓" : serverStatus === "offline" ? "×" : "…"}</span><button className="icon-button secondary" onClick={() => setDarkMode((current) => !current)} aria-label={darkMode ? "Přepnout na světlý režim" : "Přepnout na tmavý režim"} title={darkMode ? "Světlý režim" : "Tmavý režim"}>{darkMode ? "☀" : "☾"}</button>{user.role === "admin" && <button className="nav-button secondary" onClick={() => setActiveView((current) => current === "users" ? "dashboard" : "users")}>{activeView === "users" ? "Zařízení" : "Uživatelé a přihlášení"}</button>}<div className="profile-menu"><button className="profile-button" onClick={() => setProfileOpen((current) => !current)} aria-expanded={profileOpen} aria-haspopup="menu" aria-label="Otevřít profil" title="Profil"><span className="profile-avatar">{user.username.slice(0, 1).toUpperCase()}</span></button>{profileOpen && <div className="profile-dropdown" role="menu"><div className="profile-summary"><strong>{user.username}</strong><span>{user.role}</span></div>{user.auth_source === "local" && <button role="menuitem" onClick={() => { setPasswordOpen((current) => !current); setProfileOpen(false); }}>Změnit heslo</button>}<button role="menuitem" onClick={onLogout}>Odhlásit</button></div>}</div></div></header>
     {message && <div className="notice">{message}</div>}
     {passwordOpen && <section className="card password-card"><div className="section-heading"><h2>Změnit heslo</h2><button className="close-button" onClick={() => setPasswordOpen(false)} aria-label="Zavřít">×</button></div><form className="password-form" onSubmit={changePassword}><label>Současné heslo<input required type="password" value={passwordForm.current_password} onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })} /></label><label>Nové heslo<input required minLength="12" type="password" value={passwordForm.new_password} onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })} placeholder="min. 12 znaků" /></label><button className="primary">Uložit nové heslo</button></form></section>}
     {activeView === "users" ? <UserManagement setMessage={setMessage} /> : <>
@@ -438,10 +438,28 @@ function Dashboard({ user, onLogout }) {
 function UserManagement({ setMessage }) {
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState({ username: "", password: "", role: "user" });
+  const [directory, setDirectory] = useState({
+    enabled: false,
+    server_url: "",
+    base_dn: "",
+    user_filter: "(sAMAccountName={username})",
+    username_attribute: "sAMAccountName",
+    bind_dn: "",
+    bind_password: "",
+    clear_bind_password: false,
+    bind_password_configured: false,
+  });
   const loadUsers = async () => {
     try { setUsers(await request("/api/users")); } catch (error) { setMessage(error.message); }
   };
-  useEffect(() => { loadUsers(); }, []);
+  const loadDirectoryConfig = async () => {
+    try {
+      const saved = await request("/api/auth/directory");
+      setDirectory((current) => ({ ...current, ...saved }));
+    }
+    catch (error) { setMessage(error.message); }
+  };
+  useEffect(() => { loadUsers(); loadDirectoryConfig(); }, []);
   const addUser = async (event) => {
     event.preventDefault();
     try {
@@ -456,7 +474,39 @@ function UserManagement({ setMessage }) {
     try { await request(`/api/users/${user.id}`, { method: "DELETE" }); setMessage("Uživatel byl odstraněn."); await loadUsers(); }
     catch (error) { setMessage(error.message); }
   };
-  return <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">ADMINISTRACE</p><h2>Uživatelé</h2></div><span>{users.length} účtů</span></div><form className="user-form" onSubmit={addUser}><label>Uživatelské jméno<input required minLength="3" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label><label>Heslo<input required minLength="12" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="min. 12 znaků" /></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">user</option><option value="admin">admin</option></select></label><button className="primary">Přidat uživatele</button></form><div className="user-list">{users.map((listedUser) => <div className="user-row" key={listedUser.id}><span>{listedUser.username}</span><span className="status unknown">{listedUser.role}</span>{!listedUser.is_initial_admin && <button className="danger" onClick={() => removeUser(listedUser)}>Odstranit</button>}</div>)}</div></section>;
+  const updateRole = async (user, role) => {
+    try {
+      await request(`/api/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role }) });
+      setMessage(`Role uživatele ${user.username} byla změněna.`);
+      await loadUsers();
+    } catch (error) { setMessage(error.message); }
+  };
+  const saveDirectoryConfig = async (event) => {
+    event.preventDefault();
+    try {
+      const saved = await request("/api/auth/directory", {
+        method: "PUT",
+        body: JSON.stringify(directory),
+      });
+      setDirectory((current) => ({ ...current, ...saved, bind_password: "", clear_bind_password: false }));
+      setMessage("Nastavení adresářového přihlašování bylo uloženo.");
+    } catch (error) { setMessage(error.message); }
+  };
+  return <>
+    <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">ADMINISTRACE</p><h2>Uživatelé</h2></div><span>{users.length} účtů</span></div><form className="user-form" onSubmit={addUser}><label>Uživatelské jméno<input required minLength="3" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label><label>Heslo<input required minLength="12" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="min. 12 znaků" /></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">user</option><option value="admin">admin</option></select></label><button className="primary">Přidat uživatele</button></form><div className="user-list">{users.map((listedUser) => <div className="user-row" key={listedUser.id}><span>{listedUser.username}</span><span className="status unknown">{listedUser.auth_source === "ldap" ? "AD/LDAP" : "místní"}</span><select aria-label={`Role uživatele ${listedUser.username}`} value={listedUser.role} disabled={listedUser.is_initial_admin} onChange={(event) => updateRole(listedUser, event.target.value)}><option value="user">user</option><option value="admin">admin</option></select>{!listedUser.is_initial_admin && <button className="danger" onClick={() => removeUser(listedUser)}>Odstranit</button>}</div>)}</div></section>
+    <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">PŘIHLÁŠENÍ</p><h2>Active Directory / LDAP</h2></div><span>{directory.enabled ? "zapnuto" : "vypnuto"}</span></div><p className="muted">Místní účty zůstávají dostupné. Nový adresářový účet vznikne při prvním úspěšném přihlášení a dostane roli user; administrátor ji může změnit níže.</p><form className="directory-form" onSubmit={saveDirectoryConfig}>
+      <label className="directory-toggle"><input type="checkbox" checked={directory.enabled} onChange={(event) => setDirectory({ ...directory, enabled: event.target.checked })} /> Povolit přihlašování přes AD/LDAP</label>
+      <label>URL LDAP serveru<input required={directory.enabled} value={directory.server_url} onChange={(event) => setDirectory({ ...directory, server_url: event.target.value })} placeholder="ldaps://ad.example.com:636" /></label>
+      <label>Base DN<input required={directory.enabled} value={directory.base_dn} onChange={(event) => setDirectory({ ...directory, base_dn: event.target.value })} placeholder="DC=example,DC=com" /></label>
+      <label>Filtr uživatele<input required value={directory.user_filter} onChange={(event) => setDirectory({ ...directory, user_filter: event.target.value })} placeholder="(sAMAccountName={username})" /></label>
+      <label>Atribut uživatelského jména<input required value={directory.username_attribute} onChange={(event) => setDirectory({ ...directory, username_attribute: event.target.value })} placeholder="sAMAccountName" /></label>
+      <label>Bind DN / účet pro vyhledávání<input value={directory.bind_dn} onChange={(event) => setDirectory({ ...directory, bind_dn: event.target.value })} placeholder="Volitelné; např. CN=svc,OU=..." /></label>
+      <label>Heslo bind účtu<input type="password" value={directory.bind_password} onChange={(event) => setDirectory({ ...directory, bind_password: event.target.value, clear_bind_password: false })} placeholder={directory.bind_password_configured ? "Uloženo; prázdné pole zachová heslo" : "Volitelné při anonymním vyhledávání"} /></label>
+      {directory.bind_password_configured && <label className="directory-toggle"><input type="checkbox" checked={directory.clear_bind_password} onChange={(event) => setDirectory({ ...directory, clear_bind_password: event.target.checked })} /> Smazat uložené heslo bind účtu</label>}
+      <p className="muted directory-help">Pro zabezpečené spojení použijte <code>ldaps://</code> nebo <code>ldap://</code> se StartTLS. Certifikát serveru musí být důvěryhodný v systému.</p>
+      <button className="primary">Uložit nastavení LDAP</button>
+    </form></section>
+  </>;
 }
 
 function LiveViewGallery({ devices, onClose, onCloseAll }) {
@@ -743,7 +793,7 @@ function AuthForm({ setupRequired, onAuthenticated }) {
       onAuthenticated(user);
     } catch (requestError) { setError(requestError.message); }
   };
-  return <main className="auth-page"><section className="card auth-card"><p className="eyebrow">ORBIT / ZABEZPEČENO</p><h1>{setupRequired ? "Vytvořte admin účet" : "Přihlášení"}</h1><p className="muted">{setupRequired ? "Při prvním spuštění nastavte účet hlavního administrátora." : "Pro pokračování se přihlaste."}</p>{error && <div className="notice error-notice">{error}</div>}<form className="auth-form" onSubmit={submit}><label>Uživatelské jméno<input required minLength={setupRequired ? 3 : 1} autoFocus value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label><label>Heslo<input required minLength={setupRequired ? 12 : 1} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder={setupRequired ? "min. 12 znaků" : ""} /></label><button className="primary">{setupRequired ? "Vytvořit admin účet" : "Přihlásit se"}</button></form></section></main>;
+  return <main className="auth-page"><section className="card auth-card"><p className="eyebrow">ORBIT / ZABEZPEČENO</p><h1>{setupRequired ? "Vytvořte admin účet" : "Přihlášení"}</h1><p className="muted">{setupRequired ? "Při prvním spuštění nastavte účet hlavního administrátora." : "Přihlaste se místním účtem nebo účtem AD/LDAP, pokud je tato možnost povolena."}</p>{error && <div className="notice error-notice">{error}</div>}<form className="auth-form" onSubmit={submit}><label>Uživatelské jméno<input required minLength={setupRequired ? 3 : 1} autoFocus value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label><label>Heslo<input required minLength={setupRequired ? 12 : 1} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder={setupRequired ? "min. 12 znaků" : ""} /></label><button className="primary">{setupRequired ? "Vytvořit admin účet" : "Přihlásit se"}</button></form></section></main>;
 }
 
 createRoot(document.getElementById("root")).render(<AuthApp />);
