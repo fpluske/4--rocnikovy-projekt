@@ -8,22 +8,26 @@ import secrets
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, inspect, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import Base, SessionLocal, engine, get_db
+from .directory_auth import DirectoryUnavailable, authenticate_directory_user
 from .models import (
-    AuditEvent, Command, CommandStatus, CommandType, Device, DeviceStatus, EventType, PairingRequest,
-    PairingStatus, UpdatePackage, User, UserRole, DeviceGroup,
+    AuditEvent, Command, CommandStatus, CommandType, Device, DeviceStatus, DirectoryAuthConfig,
+    EventType, PairingRequest, PairingStatus, UpdatePackage, User, UserRole, DeviceGroup,
 )
 from .schemas import (
-    AuthStatus, LoginCreate, PasswordChange, SetupCreate, UserCreate, UserRead,
+    AuthStatus, DirectoryAuthConfigRead, DirectoryAuthConfigUpdate, LoginCreate,
+    PasswordChange, SetupCreate, UserCreate, UserRead, UserRoleUpdate,
     CommandUpdate,
     CommandCreate, CommandRead, DeviceCreate, DeviceHeartbeat, DeviceRead, EventRead, HealthRead,
     PairingConfirm, PairingDiscovery, PairingRead, UpdatePackageRead, DeviceGroupCreate, DeviceGroupRead,
@@ -73,6 +77,10 @@ def ensure_user_columns() -> None:
             connection.execute(text(
                 "UPDATE users SET is_initial_admin = TRUE "
                 "WHERE id = (SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1)"
+            ))
+        if "auth_source" not in columns:
+            connection.execute(text(
+                "ALTER TABLE users ADD COLUMN auth_source VARCHAR(20) NOT NULL DEFAULT 'local'"
             ))
 
 
@@ -190,6 +198,64 @@ def password_matches(password: str, stored_digest: str) -> bool:
         return False
 
 
+def directory_config_encryption_key() -> bytes:
+    key_material = hashlib.sha256(
+        f"orbit-directory-config:{settings.auth_secret}".encode("utf-8")
+    ).digest()
+    return base64.urlsafe_b64encode(key_material)
+
+
+def encrypt_directory_password(password: str) -> str:
+    return Fernet(directory_config_encryption_key()).encrypt(password.encode("utf-8")).decode("ascii")
+
+
+def decrypt_directory_password(config: DirectoryAuthConfig) -> str:
+    if not config.bind_password_encrypted:
+        return ""
+    try:
+        return Fernet(directory_config_encryption_key()).decrypt(
+            config.bind_password_encrypted.encode("ascii")
+        ).decode("utf-8")
+    except InvalidToken as error:
+        raise RuntimeError("Heslo LDAP nelze dešifrovat; ověřte nastavení AUTH_SECRET.") from error
+
+
+def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthConfigRead:
+    if config is None:
+        return DirectoryAuthConfigRead(
+            enabled=False,
+            server_url="",
+            base_dn="",
+            user_filter="(sAMAccountName={username})",
+            username_attribute="sAMAccountName",
+            bind_dn="",
+            bind_password_configured=False,
+        )
+    return DirectoryAuthConfigRead(
+        enabled=config.enabled,
+        server_url=config.server_url,
+        base_dn=config.base_dn,
+        user_filter=config.user_filter,
+        username_attribute=config.username_attribute,
+        bind_dn=config.bind_dn,
+        bind_password_configured=bool(config.bind_password_encrypted),
+    )
+
+
+def authenticate_ldap(config: DirectoryAuthConfig, username: str, password: str) -> str | None:
+    try:
+        return authenticate_directory_user(
+            config,
+            username,
+            password,
+            decrypt_directory_password(config),
+        )
+    except DirectoryUnavailable as error:
+        logger = logging.getLogger("orbit.auth")
+        logger.error("LDAP přihlášení selhalo kvůli nedostupnosti adresáře: %s", error)
+        raise HTTPException(status_code=503, detail="Adresářová služba není dostupná.") from error
+
+
 def create_session(user: User) -> str:
     payload = {
         "user_id": user.id,
@@ -298,6 +364,80 @@ def auth_status(request: Request, db: Session = Depends(get_db)) -> AuthStatus:
     return AuthStatus(setup_required=db.scalar(select(User).limit(1)) is None)
 
 
+@app.get("/api/auth/directory", response_model=DirectoryAuthConfigRead, tags=["auth"])
+def get_directory_auth_config(request: Request, db: Session = Depends(get_db)) -> DirectoryAuthConfigRead:
+    admin_user(request)
+    return read_directory_config(db.get(DirectoryAuthConfig, "default"))
+
+
+@app.put("/api/auth/directory", response_model=DirectoryAuthConfigRead, tags=["auth"])
+def update_directory_auth_config(
+    data: DirectoryAuthConfigUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> DirectoryAuthConfigRead:
+    admin_user(request)
+    server_url = data.server_url.strip()
+    parsed_url = urlparse(server_url)
+    if server_url and (
+        parsed_url.scheme not in {"ldap", "ldaps"}
+        or not parsed_url.hostname
+        or parsed_url.username is not None
+        or parsed_url.password is not None
+        or parsed_url.path not in {"", "/"}
+        or parsed_url.query
+        or parsed_url.fragment
+    ):
+        raise HTTPException(status_code=400, detail="Zadejte platnou URL LDAP serveru (ldap:// nebo ldaps://).")
+    try:
+        server_port = parsed_url.port
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Port LDAP serveru není platný.") from error
+    if server_port is not None and not 1 <= server_port <= 65535:
+        raise HTTPException(status_code=400, detail="Port LDAP serveru není platný.")
+    if data.enabled and (not server_url or not data.base_dn.strip()):
+        raise HTTPException(status_code=400, detail="Pro zapnutí LDAP zadejte URL serveru a Base DN.")
+    if data.enabled and data.user_filter.count("{username}") != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="LDAP filtr musí obsahovat právě jeden zástupný text {username}.",
+        )
+    if not data.username_attribute.replace("-", "").isalnum() or not data.username_attribute[0].isalpha():
+        raise HTTPException(status_code=400, detail="LDAP atribut uživatelského jména není platný.")
+
+    config = db.get(DirectoryAuthConfig, "default")
+    if config is None:
+        config = DirectoryAuthConfig(id="default")
+        db.add(config)
+    existing_password = config.bind_password_encrypted
+    if data.clear_bind_password and data.bind_password:
+        raise HTTPException(status_code=400, detail="Nelze současně nastavit i vymazat heslo LDAP.")
+    if data.bind_password and not data.bind_dn.strip():
+        raise HTTPException(status_code=400, detail="Pro heslo bind účtu LDAP zadejte také jeho DN.")
+    if data.bind_dn.strip() and (
+        data.clear_bind_password or (not data.bind_password and not existing_password)
+    ):
+        raise HTTPException(status_code=400, detail="Pro bind účet LDAP zadejte také jeho heslo.")
+
+    config.enabled = data.enabled
+    config.server_url = server_url
+    config.base_dn = data.base_dn.strip()
+    config.user_filter = data.user_filter.strip()
+    config.username_attribute = data.username_attribute.strip()
+    config.bind_dn = data.bind_dn.strip()
+    if data.clear_bind_password:
+        config.bind_password_encrypted = ""
+    elif data.bind_password:
+        config.bind_password_encrypted = encrypt_directory_password(data.bind_password)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    db.refresh(config)
+    return read_directory_config(config)
+
+
 @app.post("/api/auth/setup", response_model=UserRead, status_code=status.HTTP_201_CREATED, tags=["auth"])
 def setup_admin(data: SetupCreate, response: Response, db: Session = Depends(get_db)) -> User:
     if db.scalar(select(User).limit(1)) is not None:
@@ -322,8 +462,39 @@ def setup_admin(data: SetupCreate, response: Response, db: Session = Depends(get
 @app.post("/api/auth/login", response_model=UserRead, tags=["auth"])
 def login(data: LoginCreate, response: Response, db: Session = Depends(get_db)) -> User:
     user = db.scalar(select(User).where(User.username == data.username))
-    if user is None or not password_matches(data.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
+    if user is not None and user.auth_source == "local":
+        if not password_matches(data.password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
+    else:
+        config = db.get(DirectoryAuthConfig, "default")
+        if config is None or not config.enabled:
+            raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
+        directory_username = authenticate_ldap(config, data.username, data.password)
+        if directory_username is None or not directory_username or len(directory_username) > 120:
+            raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
+        user = db.scalar(select(User).where(User.username == directory_username))
+        if user is not None and user.auth_source != "ldap":
+            raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
+        if user is None:
+            user = User(
+                username=directory_username,
+                password_hash=password_digest(secrets.token_urlsafe(32)),
+                auth_source="ldap",
+                role=UserRole.user,
+            )
+            db.add(user)
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                user = db.scalar(select(User).where(User.username == directory_username))
+                if user is None or user.auth_source != "ldap":
+                    raise HTTPException(
+                        status_code=401,
+                        detail="Uživatelské jméno nebo heslo není správné.",
+                    )
+            else:
+                db.refresh(user)
     set_session_cookie(response, user)
     return user
 
@@ -336,6 +507,8 @@ def logout(response: Response) -> None:
 @app.post("/api/auth/password", response_model=UserRead, tags=["auth"])
 def change_password(data: PasswordChange, request: Request, response: Response, db: Session = Depends(get_db)) -> User:
     user = current_user(request)
+    if user.auth_source != "local":
+        raise HTTPException(status_code=400, detail="Heslo spravuje vaše adresářová služba.")
     if not password_matches(data.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Současné heslo není správné.")
     user.password_hash = password_digest(data.new_password)
@@ -361,6 +534,25 @@ def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db
     except IntegrityError as error:
         db.rollback()
         raise HTTPException(status_code=409, detail="Uživatelské jméno již existuje.") from error
+    db.refresh(user)
+    return user
+
+
+@app.patch("/api/users/{user_id}", response_model=UserRead, tags=["users"])
+def update_user_role(
+    user_id: str,
+    data: UserRoleUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> User:
+    admin_user(request)
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="Uživatel nebyl nalezen.")
+    if user.is_initial_admin and data.role != UserRole.admin:
+        raise HTTPException(status_code=400, detail="Roli základního admina nelze odebrat.")
+    user.role = data.role
+    db.commit()
     db.refresh(user)
     return user
 
