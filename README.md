@@ -108,8 +108,14 @@ DN. Volba **Ignorovat chyby TLS certifikátu** vypne ověřování certifikátu 
 při běžných přihlášeních; tím lze vystavit hesla odposlechu. Používejte ji
 pouze dočasně v izolovaném testovacím prostředí. Pro běžný provoz přidejte
 certifikační autoritu LDAP serveru mezi důvěryhodné CA.
-Adresářový účet se založí při prvním úspěšném přihlášení s rolí `user`;
-administrátor může roli změnit. Místní účty zůstávají dostupné. Účet se
+Volitelné **DN LDAP skupiny administrátorů** mapuje přímé členství v LDAP
+skupině na roli `admin`. Role LDAP uživatele se synchronizuje při každém
+přihlášení; po odebrání ze skupiny se změní zpět na `user`. Pokud DN skupiny
+není nastaveno, existující role LDAP uživatelů se automaticky nemění.
+Adresářový účet se založí při prvním úspěšném přihlášení s rolí podle členství
+v admin skupině, případně s rolí `user`, pokud skupina není nastavena.
+Administrátor může roli LDAP účtu ručně změnit jen do další synchronizace.
+Místní účty zůstávají dostupné. Účet se
 stejným jménem jako existující místní účet nelze automaticky převzít
 adresářovým účtem.
 

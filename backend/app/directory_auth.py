@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import logging
 import ssl
 from urllib.parse import urlparse
@@ -14,6 +15,12 @@ logger = logging.getLogger("orbit.auth")
 
 class DirectoryUnavailable(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class DirectoryIdentity:
+    username: str
+    is_admin: bool | None
 
 
 def _create_ldap_server(config: DirectoryAuthConfig) -> tuple[Server, bool]:
@@ -55,6 +62,51 @@ def _unbind_connection(connection: Connection, name: str) -> None:
         logger.warning("Failed to unbind LDAP %s connection: %s", name, error)
 
 
+def _entry_attributes(entry: object) -> dict[str, list[str]]:
+    attributes = getattr(entry, "entry_attributes_as_dict", {})
+    return {
+        str(name).casefold(): [
+            str(value) for value in (values if isinstance(values, (list, tuple)) else [values])
+        ]
+        for name, values in attributes.items()
+    }
+
+
+def _is_admin_group_member(
+    connection: Connection,
+    group_dn: str,
+    user_dn: str,
+    username: str,
+    member_of: list[str],
+) -> bool:
+    normalized_group_dn = group_dn.strip().casefold()
+    if any(value.strip().casefold() == normalized_group_dn for value in member_of):
+        return True
+
+    found = connection.search(
+        search_base=group_dn,
+        search_filter="(objectClass=*)",
+        search_scope=BASE,
+        attributes=["member", "uniqueMember", "memberUid"],
+        size_limit=1,
+    )
+    if not found or len(connection.entries) != 1:
+        raise DirectoryUnavailable("Nastavená LDAP skupina adminů nebyla nalezena nebo není čitelná.")
+
+    group_attributes = _entry_attributes(connection.entries[0])
+    user_dn = user_dn.strip().casefold()
+    if any(
+        value.strip().casefold() == user_dn
+        for attribute in ("member", "uniquemember")
+        for value in group_attributes.get(attribute, [])
+    ):
+        return True
+    return any(
+        value.strip().casefold() == username.strip().casefold()
+        for value in group_attributes.get("memberuid", [])
+    )
+
+
 def test_directory_connection(config: DirectoryAuthConfig, bind_password: str) -> None:
     server, use_ssl = _create_ldap_server(config)
     connection = Connection(
@@ -78,6 +130,16 @@ def test_directory_connection(config: DirectoryAuthConfig, bind_password: str) -
             size_limit=1,
         ):
             raise DirectoryUnavailable("LDAP Base DN není dostupné.")
+        if config.admin_group_dn:
+            found = connection.search(
+                search_base=config.admin_group_dn,
+                search_filter="(objectClass=*)",
+                search_scope=BASE,
+                attributes=["member", "uniqueMember", "memberUid"],
+                size_limit=1,
+            )
+            if not found or len(connection.entries) != 1:
+                raise DirectoryUnavailable("Nastavená LDAP skupina adminů nebyla nalezena nebo není čitelná.")
     except LDAPException as error:
         result = getattr(error, "result", None)
         if isinstance(result, dict) and result.get("result") == 49:
@@ -93,7 +155,7 @@ def authenticate_directory_user(
     username: str,
     password: str,
     bind_password: str,
-) -> str | None:
+) -> DirectoryIdentity | None:
     server, use_ssl = _create_ldap_server(config)
     search_connection = Connection(
         server,
@@ -116,7 +178,7 @@ def authenticate_directory_user(
             search_base=config.base_dn,
             search_filter=search_filter,
             search_scope=SUBTREE,
-            attributes=[config.username_attribute],
+            attributes=[config.username_attribute, "memberOf"],
             size_limit=2,
         )
         if len(search_connection.entries) != 1:
@@ -136,7 +198,18 @@ def authenticate_directory_user(
         if not use_ssl:
             user_connection.start_tls()
         if user_connection.bind():
-            return directory_username
+            admin_group_member = (
+                _is_admin_group_member(
+                    search_connection,
+                    config.admin_group_dn,
+                    user_dn,
+                    directory_username,
+                    _entry_attributes(entry).get("memberof", []),
+                )
+                if config.admin_group_dn
+                else None
+            )
+            return DirectoryIdentity(directory_username, admin_group_member)
         return None
     except LDAPException as error:
         result = getattr(error, "result", None)

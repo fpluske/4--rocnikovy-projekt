@@ -80,6 +80,7 @@ class DirectoryAuthConfig(Base):
     bind_dn: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     bind_password_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ignore_tls_errors: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    admin_group_dn: Mapped[str] = mapped_column(String(500), nullable=False, default="")
 
 
 device_group_members = Table(

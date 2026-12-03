@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .database import Base, SessionLocal, engine, get_db
 from .directory_auth import (
+    DirectoryIdentity,
     DirectoryUnavailable,
     authenticate_directory_user,
     test_directory_connection,
@@ -93,12 +94,18 @@ ensure_user_columns()
 
 def ensure_directory_auth_columns() -> None:
     columns = {column["name"] for column in inspect(engine).get_columns("directory_auth_config")}
-    if "ignore_tls_errors" not in columns:
+    if "ignore_tls_errors" not in columns or "admin_group_dn" not in columns:
         with engine.begin() as connection:
-            connection.execute(text(
-                "ALTER TABLE directory_auth_config "
-                "ADD COLUMN ignore_tls_errors BOOLEAN NOT NULL DEFAULT FALSE"
-            ))
+            if "ignore_tls_errors" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE directory_auth_config "
+                    "ADD COLUMN ignore_tls_errors BOOLEAN NOT NULL DEFAULT FALSE"
+                ))
+            if "admin_group_dn" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE directory_auth_config "
+                    "ADD COLUMN admin_group_dn VARCHAR(500) NOT NULL DEFAULT ''"
+                ))
 
 
 ensure_directory_auth_columns()
@@ -248,6 +255,7 @@ def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthCo
             bind_dn="",
             bind_password_configured=False,
             ignore_tls_errors=False,
+            admin_group_dn="",
         )
     return DirectoryAuthConfigRead(
         enabled=config.enabled,
@@ -258,10 +266,15 @@ def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthCo
         bind_dn=config.bind_dn,
         bind_password_configured=bool(config.bind_password_encrypted),
         ignore_tls_errors=bool(config.ignore_tls_errors),
+        admin_group_dn=config.admin_group_dn or "",
     )
 
 
-def authenticate_ldap(config: DirectoryAuthConfig, username: str, password: str) -> str | None:
+def authenticate_ldap(
+    config: DirectoryAuthConfig,
+    username: str,
+    password: str,
+) -> DirectoryIdentity | None:
     try:
         return authenticate_directory_user(
             config,
@@ -445,6 +458,7 @@ def update_directory_auth_config(
     config.username_attribute = data.username_attribute.strip()
     config.bind_dn = data.bind_dn.strip()
     config.ignore_tls_errors = data.ignore_tls_errors
+    config.admin_group_dn = data.admin_group_dn.strip()
     if data.clear_bind_password:
         config.bind_password_encrypted = ""
     elif data.bind_password:
@@ -509,9 +523,14 @@ def login(data: LoginCreate, response: Response, db: Session = Depends(get_db)) 
         config = db.get(DirectoryAuthConfig, "default")
         if config is None or not config.enabled:
             raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
-        directory_username = authenticate_ldap(config, data.username, data.password)
-        if directory_username is None or not directory_username or len(directory_username) > 120:
+        directory_identity = authenticate_ldap(config, data.username, data.password)
+        if (
+            directory_identity is None
+            or not directory_identity.username
+            or len(directory_identity.username) > 120
+        ):
             raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
+        directory_username = directory_identity.username
         user = db.scalar(select(User).where(User.username == directory_username))
         if user is not None and user.auth_source != "ldap":
             raise HTTPException(status_code=401, detail="Uživatelské jméno nebo heslo není správné.")
@@ -520,7 +539,11 @@ def login(data: LoginCreate, response: Response, db: Session = Depends(get_db)) 
                 username=directory_username,
                 password_hash=password_digest(secrets.token_urlsafe(32)),
                 auth_source="ldap",
-                role=UserRole.user,
+                role=(
+                    UserRole.admin
+                    if directory_identity.is_admin
+                    else UserRole.user
+                ),
             )
             db.add(user)
             try:
@@ -534,6 +557,14 @@ def login(data: LoginCreate, response: Response, db: Session = Depends(get_db)) 
                         detail="Uživatelské jméno nebo heslo není správné.",
                     )
             else:
+                db.refresh(user)
+        if directory_identity.is_admin is not None:
+            directory_role = (
+                UserRole.admin if directory_identity.is_admin else UserRole.user
+            )
+            if user.role != directory_role:
+                user.role = directory_role
+                db.commit()
                 db.refresh(user)
     set_session_cookie(response, user)
     return user

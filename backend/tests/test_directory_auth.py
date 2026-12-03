@@ -13,6 +13,7 @@ from ldap3.core.exceptions import LDAPException, LDAPSocketSendError
 from app import main
 from app.database import Base, SessionLocal, engine
 from app.directory_auth import (
+    DirectoryIdentity,
     DirectoryUnavailable,
     authenticate_directory_user,
     test_directory_connection,
@@ -65,6 +66,7 @@ class DirectoryAuthTests(unittest.TestCase):
             bind_dn="CN=svc,DC=example,DC=com",
             bind_password="service-account-password",
             ignore_tls_errors=True,
+            admin_group_dn="CN=Admins,DC=example,DC=com",
         )
 
         result = main.update_directory_auth_config(update, request, self.db)
@@ -75,12 +77,15 @@ class DirectoryAuthTests(unittest.TestCase):
         self.assertEqual(main.decrypt_directory_password(stored_config), update.bind_password)
         self.assertTrue(stored_config.ignore_tls_errors)
         self.assertTrue(result.ignore_tls_errors)
+        self.assertEqual(stored_config.admin_group_dn, "CN=Admins,DC=example,DC=com")
+        self.assertEqual(result.admin_group_dn, "CN=Admins,DC=example,DC=com")
 
     def test_ldap_login_creates_and_reuses_directory_user(self) -> None:
         self.db.add(DirectoryAuthConfig(id="default", enabled=True))
         self.db.commit()
 
-        with patch.object(main, "authenticate_ldap", return_value="aduser") as authenticate:
+        identity = DirectoryIdentity("aduser", None)
+        with patch.object(main, "authenticate_ldap", return_value=identity) as authenticate:
             first_login = main.login(LoginCreate(username="aduser", password="directory-password"), Response(), self.db)
             second_login = main.login(LoginCreate(username="aduser", password="directory-password"), Response(), self.db)
 
@@ -88,6 +93,37 @@ class DirectoryAuthTests(unittest.TestCase):
         self.assertEqual(first_login.role, "user")
         self.assertEqual(first_login.id, second_login.id)
         self.assertEqual(authenticate.call_count, 2)
+
+    def test_ldap_admin_group_role_is_synchronized_on_each_login(self) -> None:
+        self.db.add(
+            DirectoryAuthConfig(
+                id="default",
+                enabled=True,
+                admin_group_dn="CN=Admins,DC=example,DC=com",
+            )
+        )
+        self.db.commit()
+        identities = [
+            DirectoryIdentity("aduser", True),
+            DirectoryIdentity("aduser", False),
+        ]
+
+        with patch.object(main, "authenticate_ldap", side_effect=identities):
+            first_login = main.login(
+                LoginCreate(username="aduser", password="directory-password"),
+                Response(),
+                self.db,
+            )
+            first_role = first_login.role
+            second_login = main.login(
+                LoginCreate(username="aduser", password="directory-password"),
+                Response(),
+                self.db,
+            )
+
+        self.assertEqual(first_role, "admin")
+        self.assertEqual(second_login.role, "user")
+        self.assertEqual(self.db.get(User, first_login.id).role, UserRole.user)
 
     def test_local_username_collision_does_not_authenticate_against_ldap(self) -> None:
         self.db.add(
@@ -165,12 +201,64 @@ class DirectoryAuthTests(unittest.TestCase):
         ):
             result = authenticate_directory_user(config, "user*)(uid=*)", "user-password", "bind-password")
 
-        self.assertEqual(result, "aduser")
+        self.assertEqual(result, DirectoryIdentity("aduser", None))
         self.assertEqual(search_connection.start_tls_calls, 1)
         self.assertEqual(user_connection.start_tls_calls, 1)
         self.assertIn(r"\2a\29\28", search_connection.search_args["search_filter"])
         self.assertTrue(search_connection.unbind_attempted)
         self.assertTrue(user_connection.closed)
+
+    def test_ldap_group_membership_returns_admin_identity(self) -> None:
+        user_dn = "uid=aduser,cn=users,dc=example,dc=com"
+        group_dn = "cn=admins,cn=groups,dc=example,dc=com"
+
+        class FakeEntry:
+            entry_dn = user_dn
+            entry_attributes_as_dict = {"uid": ["aduser"]}
+
+            def __getitem__(self, _attribute: str) -> SimpleNamespace:
+                return SimpleNamespace(value="aduser")
+
+        class FakeGroupEntry:
+            entry_attributes_as_dict = {"uniqueMember": [user_dn]}
+
+        class FakeConnection:
+            closed = False
+
+            def __init__(self, *, entries: list | None = None, **_kwargs: object) -> None:
+                self.entries = entries or []
+                self.bound = False
+
+            def open(self) -> None:
+                pass
+
+            def bind(self) -> bool:
+                return True
+
+            def search(self, **kwargs: object) -> bool:
+                if kwargs["search_base"] == group_dn:
+                    self.entries = [FakeGroupEntry()]
+                return True
+
+            def unbind(self) -> None:
+                self.closed = True
+
+        search_connection = FakeConnection(entries=[FakeEntry()])
+        user_connection = FakeConnection()
+        config = DirectoryAuthConfig(
+            server_url="ldaps://directory.example.com",
+            base_dn="DC=example,DC=com",
+            user_filter="(uid={username})",
+            username_attribute="uid",
+            admin_group_dn=group_dn,
+        )
+        with patch("app.directory_auth.Server"), patch(
+            "app.directory_auth.Connection",
+            side_effect=[search_connection, user_connection],
+        ):
+            result = authenticate_directory_user(config, "aduser", "password", "")
+
+        self.assertEqual(result, DirectoryIdentity("aduser", True))
 
     def test_unbind_error_does_not_mask_ldap_operation_error(self) -> None:
         class FakeConnection:
@@ -250,6 +338,7 @@ class DirectoryAuthTests(unittest.TestCase):
             bind_dn="CN=svc,DC=example,DC=com",
             bind_password_encrypted=main.encrypt_directory_password("bind-password"),
             ignore_tls_errors=True,
+            admin_group_dn="CN=Admins,DC=example,DC=com",
         )
         self.db.add_all([admin, config])
         self.db.commit()
@@ -262,6 +351,7 @@ class DirectoryAuthTests(unittest.TestCase):
         test_connection.assert_called_once()
         tested_config, tested_password = test_connection.call_args.args
         self.assertTrue(tested_config.ignore_tls_errors)
+        self.assertEqual(tested_config.admin_group_dn, "CN=Admins,DC=example,DC=com")
         self.assertEqual(tested_password, "bind-password")
 
 

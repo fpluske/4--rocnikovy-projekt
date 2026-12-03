@@ -449,6 +449,7 @@ function UserManagement({ setMessage }) {
     clear_bind_password: false,
     bind_password_configured: false,
     ignore_tls_errors: false,
+    admin_group_dn: "",
   });
   const [testingDirectory, setTestingDirectory] = useState(false);
   const loadUsers = async () => {
@@ -510,11 +511,13 @@ function UserManagement({ setMessage }) {
       <label>Base DN<input required={directory.enabled} value={directory.base_dn} onChange={(event) => setDirectory({ ...directory, base_dn: event.target.value })} placeholder="DC=example,DC=com" /></label>
       <label>Filtr uživatele<input required value={directory.user_filter} onChange={(event) => setDirectory({ ...directory, user_filter: event.target.value })} placeholder="(sAMAccountName={username})" /></label>
       <label>Atribut uživatelského jména<input required value={directory.username_attribute} onChange={(event) => setDirectory({ ...directory, username_attribute: event.target.value })} placeholder="sAMAccountName" /></label>
+      <label>DN LDAP skupiny administrátorů<input value={directory.admin_group_dn} onChange={(event) => setDirectory({ ...directory, admin_group_dn: event.target.value })} placeholder="cn=Domain Admins,cn=groups,dc=example,dc=com" /></label>
       <label>Bind DN / účet pro vyhledávání<input value={directory.bind_dn} onChange={(event) => setDirectory({ ...directory, bind_dn: event.target.value })} placeholder="Volitelné; např. CN=svc,OU=..." /></label>
       <label>Heslo bind účtu<input type="password" value={directory.bind_password} onChange={(event) => setDirectory({ ...directory, bind_password: event.target.value, clear_bind_password: false })} placeholder={directory.bind_password_configured ? "Uloženo; prázdné pole zachová heslo" : "Volitelné při anonymním vyhledávání"} /></label>
       {directory.bind_password_configured && <label className="directory-toggle"><input type="checkbox" checked={directory.clear_bind_password} onChange={(event) => setDirectory({ ...directory, clear_bind_password: event.target.checked })} /> Smazat uložené heslo bind účtu</label>}
       <label className="directory-toggle directory-insecure-toggle"><input type="checkbox" checked={directory.ignore_tls_errors} onChange={(event) => setDirectory({ ...directory, ignore_tls_errors: event.target.checked })} /> Ignorovat chyby TLS certifikátu</label>
       {directory.ignore_tls_errors && <p className="directory-warning">Nebezpečné: ověřování certifikátu bude vypnuté i při běžných přihlášeních. Útočník v síti může zachytit hesla. Používejte jen dočasně v izolovaném testovacím prostředí.</p>}
+      <p className="muted directory-help">Členové zadané skupiny dostanou roli admin. Při každém přihlášení se role synchronizuje; odebrání ze skupiny odebere admin roli. Podporuje se přímé členství.</p>
       <p className="muted directory-help">Pro zabezpečené spojení použijte <code>ldaps://</code> nebo <code>ldap://</code> se StartTLS. Ve výchozím stavu musí být certifikát serveru důvěryhodný v systému.</p>
       <div className="directory-actions"><button type="button" className="secondary" onClick={testDirectoryConfig} disabled={testingDirectory}>{testingDirectory ? "Testuji…" : "Otestovat uložené nastavení"}</button><button className="primary" disabled={testingDirectory}>Uložit nastavení LDAP</button></div>
     </form></section>
