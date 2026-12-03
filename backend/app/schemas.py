@@ -50,6 +50,7 @@ class DirectoryAuthConfigUpdate(BaseModel):
     bind_dn: str = Field(default="", max_length=500)
     bind_password: str = Field(default="", max_length=500)
     clear_bind_password: bool = False
+    ignore_tls_errors: bool = False
 
 
 class DirectoryAuthConfigRead(BaseModel):
@@ -60,6 +61,12 @@ class DirectoryAuthConfigRead(BaseModel):
     username_attribute: str
     bind_dn: str
     bind_password_configured: bool
+    ignore_tls_errors: bool
+
+
+class DirectoryAuthTestResult(BaseModel):
+    success: bool
+    message: str
 
 
 class AuthStatus(BaseModel):

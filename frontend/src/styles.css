@@ -48,10 +48,14 @@ button:hover { filter: brightness(.96); }
 .auth-form { margin-top: 24px; }
 .user-form { grid-template-columns: 1fr 1fr .7fr auto; align-items: end; }
 .directory-form { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 14px; }
-.directory-form > .primary, .directory-toggle, .directory-help { grid-column: 1 / -1; }
+.directory-form > .primary, .directory-toggle, .directory-help, .directory-actions, .directory-warning { grid-column: 1 / -1; }
 .directory-toggle { display: flex; align-items: center; gap: 10px; }
 .directory-toggle input { width: 18px; height: 18px; margin: 0; accent-color: #218c83; }
 .directory-help { margin: 0; }
+.directory-insecure-toggle { color: #a43b3b; }
+.directory-warning { margin: 0; padding: 12px; color: #8a3434; background: #fbe1e1; border-radius: 8px; }
+.directory-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.directory-actions .primary { margin-top: 0; }
 .directory-help code { padding: 2px 4px; background: var(--button); border-radius: 4px; }
 .password-card { margin-top: 24px; }
 .password-form { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 14px; }

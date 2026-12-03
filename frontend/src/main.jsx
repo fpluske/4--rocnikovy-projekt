@@ -448,7 +448,9 @@ function UserManagement({ setMessage }) {
     bind_password: "",
     clear_bind_password: false,
     bind_password_configured: false,
+    ignore_tls_errors: false,
   });
+  const [testingDirectory, setTestingDirectory] = useState(false);
   const loadUsers = async () => {
     try { setUsers(await request("/api/users")); } catch (error) { setMessage(error.message); }
   };
@@ -492,6 +494,14 @@ function UserManagement({ setMessage }) {
       setMessage("Nastavení adresářového přihlašování bylo uloženo.");
     } catch (error) { setMessage(error.message); }
   };
+  const testDirectoryConfig = async () => {
+    setTestingDirectory(true);
+    try {
+      const result = await request("/api/auth/directory/test", { method: "POST" });
+      setMessage(result.message);
+    } catch (error) { setMessage(error.message); }
+    finally { setTestingDirectory(false); }
+  };
   return <>
     <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">ADMINISTRACE</p><h2>Uživatelé</h2></div><span>{users.length} účtů</span></div><form className="user-form" onSubmit={addUser}><label>Uživatelské jméno<input required minLength="3" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label><label>Heslo<input required minLength="12" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="min. 12 znaků" /></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">user</option><option value="admin">admin</option></select></label><button className="primary">Přidat uživatele</button></form><div className="user-list">{users.map((listedUser) => <div className="user-row" key={listedUser.id}><span>{listedUser.username}</span><span className="status unknown">{listedUser.auth_source === "ldap" ? "AD/LDAP" : "místní"}</span><select aria-label={`Role uživatele ${listedUser.username}`} value={listedUser.role} disabled={listedUser.is_initial_admin} onChange={(event) => updateRole(listedUser, event.target.value)}><option value="user">user</option><option value="admin">admin</option></select>{!listedUser.is_initial_admin && <button className="danger" onClick={() => removeUser(listedUser)}>Odstranit</button>}</div>)}</div></section>
     <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">PŘIHLÁŠENÍ</p><h2>Active Directory / LDAP</h2></div><span>{directory.enabled ? "zapnuto" : "vypnuto"}</span></div><p className="muted">Místní účty zůstávají dostupné. Nový adresářový účet vznikne při prvním úspěšném přihlášení a dostane roli user; administrátor ji může změnit níže.</p><form className="directory-form" onSubmit={saveDirectoryConfig}>
@@ -503,8 +513,10 @@ function UserManagement({ setMessage }) {
       <label>Bind DN / účet pro vyhledávání<input value={directory.bind_dn} onChange={(event) => setDirectory({ ...directory, bind_dn: event.target.value })} placeholder="Volitelné; např. CN=svc,OU=..." /></label>
       <label>Heslo bind účtu<input type="password" value={directory.bind_password} onChange={(event) => setDirectory({ ...directory, bind_password: event.target.value, clear_bind_password: false })} placeholder={directory.bind_password_configured ? "Uloženo; prázdné pole zachová heslo" : "Volitelné při anonymním vyhledávání"} /></label>
       {directory.bind_password_configured && <label className="directory-toggle"><input type="checkbox" checked={directory.clear_bind_password} onChange={(event) => setDirectory({ ...directory, clear_bind_password: event.target.checked })} /> Smazat uložené heslo bind účtu</label>}
-      <p className="muted directory-help">Pro zabezpečené spojení použijte <code>ldaps://</code> nebo <code>ldap://</code> se StartTLS. Certifikát serveru musí být důvěryhodný v systému.</p>
-      <button className="primary">Uložit nastavení LDAP</button>
+      <label className="directory-toggle directory-insecure-toggle"><input type="checkbox" checked={directory.ignore_tls_errors} onChange={(event) => setDirectory({ ...directory, ignore_tls_errors: event.target.checked })} /> Ignorovat chyby TLS certifikátu</label>
+      {directory.ignore_tls_errors && <p className="directory-warning">Nebezpečné: ověřování certifikátu bude vypnuté i při běžných přihlášeních. Útočník v síti může zachytit hesla. Používejte jen dočasně v izolovaném testovacím prostředí.</p>}
+      <p className="muted directory-help">Pro zabezpečené spojení použijte <code>ldaps://</code> nebo <code>ldap://</code> se StartTLS. Ve výchozím stavu musí být certifikát serveru důvěryhodný v systému.</p>
+      <div className="directory-actions"><button type="button" className="secondary" onClick={testDirectoryConfig} disabled={testingDirectory}>{testingDirectory ? "Testuji…" : "Otestovat uložené nastavení"}</button><button className="primary" disabled={testingDirectory}>Uložit nastavení LDAP</button></div>
     </form></section>
   </>;
 }

@@ -103,6 +103,11 @@ Administrátor může v sekci **Uživatelé a přihlášení** nastavit LDAP/Act
 Directory server, Base DN, filtr (s `{username}`), atribut uživatelského jména
 a případný bind účet. Podporuje se `ldaps://` i `ldap://` se StartTLS; TLS
 certifikát serveru se ověřuje. Bind heslo se v databázi ukládá šifrovaně.
+Tlačítko **Otestovat uložené nastavení** ověří spojení, TLS, bind účet a Base
+DN. Volba **Ignorovat chyby TLS certifikátu** vypne ověřování certifikátu také
+při běžných přihlášeních; tím lze vystavit hesla odposlechu. Používejte ji
+pouze dočasně v izolovaném testovacím prostředí. Pro běžný provoz přidejte
+certifikační autoritu LDAP serveru mezi důvěryhodné CA.
 Adresářový účet se založí při prvním úspěšném přihlášení s rolí `user`;
 administrátor může roli změnit. Místní účty zůstávají dostupné. Účet se
 stejným jménem jako existující místní účet nelze automaticky převzít

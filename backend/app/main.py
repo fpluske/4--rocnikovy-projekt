@@ -20,13 +20,17 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import Base, SessionLocal, engine, get_db
-from .directory_auth import DirectoryUnavailable, authenticate_directory_user
+from .directory_auth import (
+    DirectoryUnavailable,
+    authenticate_directory_user,
+    test_directory_connection,
+)
 from .models import (
     AuditEvent, Command, CommandStatus, CommandType, Device, DeviceStatus, DirectoryAuthConfig,
     EventType, PairingRequest, PairingStatus, UpdatePackage, User, UserRole, DeviceGroup,
 )
 from .schemas import (
-    AuthStatus, DirectoryAuthConfigRead, DirectoryAuthConfigUpdate, LoginCreate,
+    AuthStatus, DirectoryAuthConfigRead, DirectoryAuthConfigUpdate, DirectoryAuthTestResult, LoginCreate,
     PasswordChange, SetupCreate, UserCreate, UserRead, UserRoleUpdate,
     CommandUpdate,
     CommandCreate, CommandRead, DeviceCreate, DeviceHeartbeat, DeviceRead, EventRead, HealthRead,
@@ -85,6 +89,19 @@ def ensure_user_columns() -> None:
 
 
 ensure_user_columns()
+
+
+def ensure_directory_auth_columns() -> None:
+    columns = {column["name"] for column in inspect(engine).get_columns("directory_auth_config")}
+    if "ignore_tls_errors" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE directory_auth_config "
+                "ADD COLUMN ignore_tls_errors BOOLEAN NOT NULL DEFAULT FALSE"
+            ))
+
+
+ensure_directory_auth_columns()
 
 DEVICE_OFFLINE_AFTER = timedelta(seconds=30)
 
@@ -230,6 +247,7 @@ def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthCo
             username_attribute="sAMAccountName",
             bind_dn="",
             bind_password_configured=False,
+            ignore_tls_errors=False,
         )
     return DirectoryAuthConfigRead(
         enabled=config.enabled,
@@ -239,6 +257,7 @@ def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthCo
         username_attribute=config.username_attribute,
         bind_dn=config.bind_dn,
         bind_password_configured=bool(config.bind_password_encrypted),
+        ignore_tls_errors=bool(config.ignore_tls_errors),
     )
 
 
@@ -425,6 +444,7 @@ def update_directory_auth_config(
     config.user_filter = data.user_filter.strip()
     config.username_attribute = data.username_attribute.strip()
     config.bind_dn = data.bind_dn.strip()
+    config.ignore_tls_errors = data.ignore_tls_errors
     if data.clear_bind_password:
         config.bind_password_encrypted = ""
     elif data.bind_password:
@@ -436,6 +456,26 @@ def update_directory_auth_config(
         raise
     db.refresh(config)
     return read_directory_config(config)
+
+
+@app.post(
+    "/api/auth/directory/test",
+    response_model=DirectoryAuthTestResult,
+    tags=["auth"],
+)
+def test_directory_auth_config(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> DirectoryAuthTestResult:
+    admin_user(request)
+    config = db.get(DirectoryAuthConfig, "default")
+    if config is None or not config.server_url or not config.base_dn:
+        raise HTTPException(status_code=400, detail="Nejprve uložte URL LDAP serveru a Base DN.")
+    try:
+        test_directory_connection(config, decrypt_directory_password(config))
+    except DirectoryUnavailable as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return DirectoryAuthTestResult(success=True, message="Spojení, TLS a bind účtu LDAP jsou v pořádku.")
 
 
 @app.post("/api/auth/setup", response_model=UserRead, status_code=status.HTTP_201_CREATED, tags=["auth"])
