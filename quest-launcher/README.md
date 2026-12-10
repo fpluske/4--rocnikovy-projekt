@@ -17,7 +17,7 @@ potvrzení uživatelem; po potvrzení převezme sdílení foreground service. Po
 dokončení konfigurace může být Setup ukončen, agentové služby na něm nejsou
 závislé.
 
-Sestavení obou APK:
+Vývojové debug APK lze sestavit takto:
 
 ```bash
 ./gradlew :app:assembleDebug :setup:assembleDebug
@@ -25,6 +25,12 @@ Sestavení obou APK:
 
 Výsledné soubory jsou v `app/build/outputs/apk/debug/` a
 `setup/build/outputs/apk/debug/`.
+
+Debug APK nepoužívej na headsetu, který má přijímat OTA aktualizace z GitHub
+Releases. Skripty pro instalaci a lokální update níže sestavují Agenta i Setup
+jako release APK se stejným podpisovým klíčem. To je nutné také proto, aby
+Setup mohl používat podpisové oprávnění Agenta a obě aplikace měly shodné
+Android ID.
 
 Minimální Android aplikace pro první spárování headsetu s Orbit backendem.
 
@@ -54,7 +60,23 @@ smaže uložené připojení a umožní nové párování.
 
 ## Device owner provisioning
 
-Po sestavení a instalaci APK lze ověřit dostupnost admin komponenty:
+Pro headset, který bude dostávat OTA aktualizace z GitHub Releases, instaluj
+release Agenta tímto skriptem (vyžaduje `.orbit-signing.env`):
+
+```bash
+./install-na-headset.sh 0.2.8 2
+```
+
+Ruční instalace debug APK níže je určená pouze pro vývoj; debug Agent nelze
+aktualizovat release APK s jiným podpisovým klíčem. Setup musí mít stejný
+podpis jako Agent.
+
+Pokud už je nainstalovaný debug Setup, release Setup jej nemůže přepsat.
+Odinstaluj pouze Setup (`adb uninstall cz.orbit.setup`) a spusť instalační nebo
+update skript znovu. Tím se smaže lokální nastavení Setupu a bude potřeba
+headset znovu spárovat; Orbit Agent jako Device Owner se neodinstaluje.
+
+Po sestavení debug APK lze ověřit dostupnost admin komponenty:
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -115,6 +137,21 @@ vyžádá systémové oprávnění ke sdílení obrazovky a následně obraz ode
 do prohlížeče přes WebRTC. Backend slouží pouze jako signalizační relay.
 
 ## Skript pro vydání nové aktualizace
+
+Pro první instalaci Agenta a lokální instalaci nové verze použij release
+podpisový klíč z `.orbit-signing.env`:
+
+```bash
+./install-na-headset.sh 0.2.8 2
+./update-na-headset.sh 0.2.9 3
+```
+
+Oba skripty vyžadují `versionName` a kladný Android `versionCode`. Při lokálním
+update musí být `versionCode` vyšší než už nainstalovaný. První instalační
+skript nastaví Agenta jako device owner a je určený pro nové/neprovisionované
+zařízení. Pokud je už na zařízení debug Agent jako device owner, release APK
+nelze přes něj bezpečně přepsat kvůli odlišnému podpisu; skript zařízení
+automaticky neresetuje.
 
 V adresáři `quest-launcher` lze sestavení, ověření podpisu a vytvoření GitHub
 Release provést jedním příkazem:

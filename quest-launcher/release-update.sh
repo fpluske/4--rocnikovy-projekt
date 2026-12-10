@@ -31,22 +31,10 @@ RELEASE_NOTES="${3:-Orbit Agent $VERSION}"
 TAG="v$VERSION"
 APK_SOURCE="$SCRIPT_DIR/app/build/outputs/apk/release/app-release.apk"
 APK_ASSET="$SCRIPT_DIR/app/build/outputs/apk/release/orbit-agent-$VERSION.apk"
-SIGNING_ENV="$SCRIPT_DIR/.orbit-signing.env"
 
-if [[ ! "$VERSION" =~ ^[0-9]+([.][0-9]+){1,3}$ ]]; then
-  echo "Chybna verze: $VERSION" >&2
-  exit 2
-fi
-
-if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]] || [[ "$VERSION_CODE" -le 0 ]]; then
-  echo "versionCode musi byt kladne cele cislo: $VERSION_CODE" >&2
-  exit 2
-fi
-
-if [[ ! -f "$SIGNING_ENV" ]]; then
-  echo "Chybi podpisove nastaveni: $SIGNING_ENV" >&2
-  exit 1
-fi
+source "$SCRIPT_DIR/release-signing.sh"
+validate_orbit_release_version "$VERSION" "$VERSION_CODE"
+load_orbit_release_signing "$SCRIPT_DIR"
 
 for command_name in gh java keytool; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -57,15 +45,6 @@ done
 
 if ! gh auth status >/dev/null 2>&1; then
   echo "GitHub CLI neni prihlasene. Spustte: gh auth login" >&2
-  exit 1
-fi
-
-set -a
-source "$SIGNING_ENV"
-set +a
-
-if [[ -z "${ORBIT_KEYSTORE:-}" || ! -f "$ORBIT_KEYSTORE" ]]; then
-  echo "ORBIT_KEYSTORE neodkazuje na existujici keystore." >&2
   exit 1
 fi
 
