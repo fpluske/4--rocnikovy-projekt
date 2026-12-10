@@ -1,6 +1,7 @@
 package cz.orbit.quest
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -60,6 +61,7 @@ class MainActivity : Activity() {
         const val EXTRA_COMMAND_BASE_URL = "command_base_url"
         const val EXTRA_COMMAND_DEVICE_ID = "command_device_id"
         const val EXTRA_COMMAND_ID = "command_id"
+        const val ACTION_RESTORE_LOCK = "cz.orbit.quest.action.RESTORE_LOCK"
         const val PAIRING_POLL_INTERVAL_MS = 3_000L
         const val PREFS = "orbit_quest"
         const val PAIRED_BACKEND_URL = "paired_backend_url"
@@ -76,6 +78,8 @@ class MainActivity : Activity() {
         const val ACTION_STOP_WEB_RECEIVE = "cz.orbit.quest.action.STOP_WEB_RECEIVE"
         const val EXTRA_WEB_OFFER = "web_offer"
         const val EXTRA_WEB_CANDIDATES = "web_candidates"
+        private const val AUTO_CLOSE_DELAY_MS = 1_500L
+        private const val UPDATE_RESULT_AUTO_CLOSE_DELAY_MS = 5_000L
     }
 
     private fun readCandidates(value: String?, target: MutableList<org.webrtc.IceCandidate>) {
@@ -109,6 +113,8 @@ class MainActivity : Activity() {
     private lateinit var mainContent: FrameLayout
     private lateinit var mainScroll: ScrollView
     private val pairingHandler = Handler(Looper.getMainLooper())
+    private val autoCloseHandler = Handler(Looper.getMainLooper())
+    private val autoCloseTask = Runnable { closeIfIdle() }
     private val pairingPollInFlight = AtomicBoolean(false)
     private val serialNumber by lazy {
         Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: UUID.randomUUID().toString()
@@ -122,9 +128,9 @@ class MainActivity : Activity() {
     private var eglBase: EglBase? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var pendingOffer: SessionDescription? = null
+    @Volatile
     private var pendingWebToHeadsetOffer: SessionDescription? = null
     private var pendingCapture: Pair<SessionDescription, Intent>? = null
-    private var screenCapturePermission: Intent? = null
     private val pendingRemoteCandidates = mutableListOf<org.webrtc.IceCandidate>()
     private var remoteDescriptionReady = false
     private var stoppingCapture = false
@@ -150,6 +156,15 @@ class MainActivity : Activity() {
                 intent.getStringExtra(CommandExecutionService.EXTRA_UPDATE_MESSAGE).orEmpty(),
                 intent.getBooleanExtra(CommandExecutionService.EXTRA_UPDATE_INDETERMINATE, false),
             )
+            if (intent.getBooleanExtra(
+                    CommandExecutionService.EXTRA_UPDATE_IN_PROGRESS,
+                    preferences.getBoolean(CommandExecutionService.PREF_UPDATE_IN_PROGRESS, false),
+                )
+            ) {
+                autoCloseHandler.removeCallbacks(autoCloseTask)
+            } else {
+                scheduleAutoClose(UPDATE_RESULT_AUTO_CLOSE_DELAY_MS)
+            }
         }
     }
     private var iceServers = listOf(
@@ -271,7 +286,9 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        autoCloseHandler.removeCallbacks(autoCloseTask)
         handleCommandIntent(intent)
+        scheduleAutoClose()
     }
 
     override fun onStart() {
@@ -284,12 +301,19 @@ class MainActivity : Activity() {
                     intent?.action != ACTION_START_WEB_RECEIVE
                     && intent?.action != ACTION_START_SCREEN_CAPTURE
                     && intent?.action != ACTION_SHOW_UPDATE_PROGRESS
+                    && intent?.action != ACTION_RESTORE_LOCK
                 ) {
                     requestScreenCapturePermissionIfNeeded()
                 }
             }
         }
         if (isPaired() && signalingSocket == null) loadIceServersAndConnect()
+        scheduleAutoClose()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        scheduleAutoClose()
     }
 
     override fun onStop() {
@@ -298,6 +322,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        autoCloseHandler.removeCallbacks(autoCloseTask)
         stopWebToHeadset()
         signalingSocket?.close(1000, "Activity destroyed")
         signalingSocket = null
@@ -320,18 +345,18 @@ class MainActivity : Activity() {
             pendingCapture = null
             pendingRemoteCandidates.clear()
             remoteDescriptionReady = false
-            stopService(Intent(this, ScreenCaptureForegroundService::class.java))
-            screenCaptureServiceReady = false
+            ScreenCaptureForegroundService.setScreenCapturePermissionActive(false)
+            scheduleAutoClose()
             return
         }
         screenCapturePromptInFlight = false
         val offer = pendingOffer
         pendingOffer = null
-        screenCapturePermission = data
+        ScreenCaptureForegroundService.setScreenCapturePermissionActive(true)
         signalingSocket?.close(1000, "Předávám živý obraz službě")
         signalingSocket = null
         startBackgroundScreenCaptureService(data, offer, pendingRemoteCandidates)
-        finishAndRemoveTask()
+        closeIfIdle()
     }
 
     private fun connectSignaling() {
@@ -342,11 +367,13 @@ class MainActivity : Activity() {
         signalingSocket = OkHttpClient().newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send("""{"type":"device"}""")
-                pendingWebToHeadsetOffer?.let {
-                    pendingWebToHeadsetOffer = null
-                    startWebToHeadset(it)
+                runOnUiThread {
+                    pendingWebToHeadsetOffer?.let {
+                        pendingWebToHeadsetOffer = null
+                        startWebToHeadset(it)
+                    }
+                    status.text = "Stav: headset je připravený pro živé sdílení."
                 }
-                runOnUiThread { status.text = "Stav: headset je připravený pro živé sdílení." }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -355,7 +382,15 @@ class MainActivity : Activity() {
                     val direction = message.optString("direction", "headset_to_web")
                     when (message.getString("type")) {
                         "offer" -> if (direction == "web_to_headset") {
-                            startWebToHeadset(SessionDescription(SessionDescription.Type.OFFER, message.getString("sdp")))
+                            val offer = SessionDescription(SessionDescription.Type.OFFER, message.getString("sdp"))
+                            pendingWebToHeadsetOffer = offer
+                            autoCloseHandler.removeCallbacks(autoCloseTask)
+                            runOnUiThread {
+                                if (pendingWebToHeadsetOffer === offer) {
+                                    pendingWebToHeadsetOffer = null
+                                    startWebToHeadset(offer)
+                                }
+                            }
                         } else runOnUiThread {
                             status.text = "Stav: web žádá o sdílení obrazovky..."
                             pendingOffer = SessionDescription(SessionDescription.Type.OFFER, message.getString("sdp"))
@@ -402,6 +437,7 @@ class MainActivity : Activity() {
     }
 
     private fun startWebToHeadset(offer: SessionDescription) {
+        autoCloseHandler.removeCallbacks(autoCloseTask)
         val factory = peerFactory ?: return
         stopWebToHeadset()
         runOnUiThread {
@@ -464,7 +500,7 @@ class MainActivity : Activity() {
 
     private fun closeWebToHeadsetWindow() {
         stopWebToHeadset()
-        if (!isFinishing) finishAndRemoveTask()
+        scheduleAutoClose()
     }
 
     private fun loadIceServersAndConnect() {
@@ -818,10 +854,31 @@ class MainActivity : Activity() {
     }
 
     private fun requestScreenCapturePermissionIfNeeded() {
-        if (!isPaired() || screenCapturePermission != null || screenCapturePromptInFlight) return
+        if (
+            !isPaired()
+            || ScreenCaptureForegroundService.hasScreenCapturePermission
+            || screenCapturePromptInFlight
+        ) return
         screenCapturePromptInFlight = true
         val projection = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         startActivityForResult(projection.createScreenCaptureIntent(), SCREEN_CAPTURE_REQUEST)
+    }
+
+    private fun scheduleAutoClose(delayMs: Long = AUTO_CLOSE_DELAY_MS) {
+        autoCloseHandler.removeCallbacks(autoCloseTask)
+        autoCloseHandler.postDelayed(autoCloseTask, delayMs)
+    }
+
+    private fun closeIfIdle() {
+        if (isFinishing || isDestroyed) return
+        val hasActiveWork = preferences.getBoolean(LOCKED, false)
+            || screenCapturePromptInFlight
+            || pendingOffer != null
+            || pendingCapture != null
+            || pendingWebToHeadsetOffer != null
+            || webToHeadsetPeerConnection != null
+            || preferences.getBoolean(CommandExecutionService.PREF_UPDATE_IN_PROGRESS, false)
+        if (!hasActiveWork) finishAndRemoveTask()
     }
 
     private fun updatePairingControls() {
@@ -860,6 +917,9 @@ class MainActivity : Activity() {
             ACTION_UNLOCK -> window.decorView.post {
                 executeKioskCommand(intent) { exitKioskMode() }
             }
+            ACTION_RESTORE_LOCK -> window.decorView.post {
+                if (preferences.getBoolean(LOCKED, false)) enterKioskMode()
+            }
             ACTION_SHOW_UPDATE_PROGRESS -> window.decorView.post { showUpdateProgress(intent) }
             ACTION_START_SCREEN_CAPTURE -> window.decorView.post {
                 pendingOffer = intent.getStringExtra(EXTRA_WEB_OFFER)?.let {
@@ -889,6 +949,7 @@ class MainActivity : Activity() {
     }
 
     private fun showUpdateProgress(intent: Intent?) {
+        autoCloseHandler.removeCallbacks(autoCloseTask)
         updateProgressCommandId = intent?.getStringExtra(CommandExecutionService.EXTRA_UPDATE_COMMAND_ID)
             ?: preferences.getString(CommandExecutionService.PREF_UPDATE_COMMAND_ID, null)
         val version = intent?.getStringExtra(CommandExecutionService.EXTRA_UPDATE_VERSION)
@@ -939,6 +1000,9 @@ class MainActivity : Activity() {
             preferences.getString(CommandExecutionService.PREF_UPDATE_MESSAGE, "Připravuji aktualizaci…").orEmpty(),
             preferences.getBoolean(CommandExecutionService.PREF_UPDATE_INDETERMINATE, true),
         )
+        if (!preferences.getBoolean(CommandExecutionService.PREF_UPDATE_IN_PROGRESS, false)) {
+            scheduleAutoClose(UPDATE_RESULT_AUTO_CLOSE_DELAY_MS)
+        }
     }
 
     private fun renderUpdateProgress(progress: Int, message: String, indeterminate: Boolean) {
@@ -994,7 +1058,9 @@ class MainActivity : Activity() {
             ComponentName(this, OrbitDeviceAdminReceiver::class.java),
             arrayOf(packageName),
         )
-        startLockTask()
+        if (getSystemService(ActivityManager::class.java).lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE) {
+            startLockTask()
+        }
         preferences.edit().putBoolean(LOCKED, true).apply()
         setKioskMode(true)
     }
@@ -1065,7 +1131,9 @@ class MainActivity : Activity() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
             else startService(serviceIntent)
+            ScreenCaptureForegroundService.setScreenCapturePermissionActive(true)
         } catch (error: SecurityException) {
+            ScreenCaptureForegroundService.setScreenCapturePermissionActive(false)
             Log.e("OrbitQuest", "Background WebRTC službu se nepodařilo spustit.", error)
         }
     }

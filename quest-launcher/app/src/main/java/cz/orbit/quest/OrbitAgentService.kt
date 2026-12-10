@@ -16,6 +16,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -41,6 +42,7 @@ class OrbitAgentService : Service() {
         private const val NOTIFICATION_ID = 1003
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val COMMAND_POLL_INTERVAL_MS = 5_000L
+        private const val LOCKED_ACTIVITY_CHECK_INTERVAL_MS = 1_000L
         private const val PREFS = "orbit_quest"
         private const val PAIRED_BACKEND_URL = "paired_backend_url"
         private const val PAIRED_DEVICE_ID = "paired_device_id"
@@ -89,6 +91,12 @@ class OrbitAgentService : Service() {
             handler.postDelayed(this, COMMAND_POLL_INTERVAL_MS)
         }
     }
+    private val lockedActivityTask = object : Runnable {
+        override fun run() {
+            ensureLockedActivity()
+            handler.postDelayed(this, LOCKED_ACTIVITY_CHECK_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -104,19 +112,47 @@ class OrbitAgentService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         handler.removeCallbacks(heartbeatTask)
         handler.removeCallbacks(commandTask)
+        handler.removeCallbacks(lockedActivityTask)
         handler.post(heartbeatTask)
         handler.post(commandTask)
+        handler.post(lockedActivityTask)
         return START_STICKY
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(heartbeatTask)
         handler.removeCallbacks(commandTask)
+        handler.removeCallbacks(lockedActivityTask)
         unregisterReceiver(screenStateReceiver)
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(MainActivity.LOCKED, false)) {
+            handler.post { ensureLockedActivity(force = true) }
+        }
+    }
+
+    private fun ensureLockedActivity(force: Boolean = false) {
+        val preferences = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (!preferences.getBoolean(MainActivity.LOCKED, false)) return
+        if (getSystemService(PowerManager::class.java)?.isInteractive != true) return
+        if (!force && readForegroundPackage() == packageName) return
+
+        try {
+            startActivity(Intent(this, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_RESTORE_LOCK
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            })
+        } catch (error: ActivityNotFoundException) {
+            Log.e("OrbitQuest", "Uzamčenou obrazovku Orbit Agentu se nepodařilo obnovit.", error)
+        } catch (error: SecurityException) {
+            Log.e("OrbitQuest", "Obnovení uzamčené obrazovky bylo odmítnuto.", error)
+        }
+    }
 
     private fun sendHeartbeat() {
         if (!heartbeatInFlight.compareAndSet(false, true)) return

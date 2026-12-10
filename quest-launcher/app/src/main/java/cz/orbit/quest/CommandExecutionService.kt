@@ -34,11 +34,13 @@ class CommandExecutionService : Service() {
         const val EXTRA_UPDATE_PROGRESS = "update_progress"
         const val EXTRA_UPDATE_MESSAGE = "update_message"
         const val EXTRA_UPDATE_INDETERMINATE = "update_indeterminate"
+        const val EXTRA_UPDATE_IN_PROGRESS = "update_in_progress"
         const val PREF_UPDATE_COMMAND_ID = "update_command_id"
         const val PREF_UPDATE_VERSION = "update_version"
         const val PREF_UPDATE_PROGRESS = "update_progress"
         const val PREF_UPDATE_MESSAGE = "update_message"
         const val PREF_UPDATE_INDETERMINATE = "update_indeterminate"
+        const val PREF_UPDATE_IN_PROGRESS = "update_in_progress"
         private const val PREFS = "orbit_quest"
         private val VERSION_PATTERN = Regex("[0-9]+(\\.[0-9]+){1,3}")
         private val CHECKSUM_PATTERN = Regex("[0-9a-fA-F]{64}")
@@ -119,6 +121,9 @@ class CommandExecutionService : Service() {
             failUpdate(baseUrl, deviceId, commandId, version, "Aktualizace nemá platný SHA-256 kontrolní součet.")
             return
         }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(PREF_UPDATE_IN_PROGRESS, true)
+            .apply()
         publishUpdateProgress(commandId, version, 0, "Připravuji aktualizaci…", true)
         launchUpdateProgress(commandId, version)
         if (!updateCommand(baseUrl, deviceId, commandId, "acknowledged", null)) {
@@ -193,6 +198,10 @@ class CommandExecutionService : Service() {
             putExtra(EXTRA_UPDATE_PROGRESS, progress)
             putExtra(EXTRA_UPDATE_MESSAGE, message)
             putExtra(EXTRA_UPDATE_INDETERMINATE, indeterminate)
+            putExtra(
+                EXTRA_UPDATE_IN_PROGRESS,
+                getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_UPDATE_IN_PROGRESS, false),
+            )
         })
     }
 
@@ -203,6 +212,9 @@ class CommandExecutionService : Service() {
         version: String,
         message: String,
     ) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(PREF_UPDATE_IN_PROGRESS, false)
+            .apply()
         publishUpdateProgress(commandId, version, 0, message, false)
         updateCommand(baseUrl, deviceId, commandId, "failed", message)
     }

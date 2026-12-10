@@ -41,6 +41,14 @@ class ScreenCaptureForegroundService : Service() {
         const val EXTRA_PERMISSION_DATA = "permission_data"
         const val EXTRA_OFFER_SDP = "offer_sdp"
         const val EXTRA_REMOTE_CANDIDATES = "remote_candidates"
+        @Volatile
+        var hasScreenCapturePermission = false
+            private set
+
+        fun setScreenCapturePermissionActive(active: Boolean) {
+            hasScreenCapturePermission = active
+        }
+
         var onForegroundReady: (() -> Unit)? = null
         var signalingReady = false
     }
@@ -88,6 +96,7 @@ class ScreenCaptureForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         intent?.getParcelableExtra<Intent>(EXTRA_PERMISSION_DATA)?.let {
             permissionData = it
+            hasScreenCapturePermission = true
         }
         intent?.getStringExtra(EXTRA_OFFER_SDP)?.let {
             pendingOffer = SessionDescription(SessionDescription.Type.OFFER, it)
@@ -132,7 +141,7 @@ class ScreenCaptureForegroundService : Service() {
     }
 
     override fun onDestroy() {
-            onForegroundReady = null
+        onForegroundReady = null
         signalingSocket?.close(1000, "Service destroyed")
         signalingSocket = null
         signalingReady = false
@@ -350,6 +359,8 @@ class ScreenCaptureForegroundService : Service() {
         videoSource = null
         eglBase?.release()
         eglBase = null
+        permissionData = null
+        hasScreenCapturePermission = false
         stopPeerConnection()
     }
 

@@ -10,7 +10,9 @@ class OrbitBootReceiver : BroadcastReceiver() {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED &&
             intent?.action != Intent.ACTION_LOCKED_BOOT_COMPLETED
         ) return
-        if (context.getSharedPreferences("orbit_quest", Context.MODE_PRIVATE)
+        val preferences = context.getSharedPreferences("orbit_quest", Context.MODE_PRIVATE)
+        preferences.edit().putBoolean(CommandExecutionService.PREF_UPDATE_IN_PROGRESS, false).apply()
+        if (preferences
             .getString("paired_backend_url", null).isNullOrBlank()
         ) return
 
