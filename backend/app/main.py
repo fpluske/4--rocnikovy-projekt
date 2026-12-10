@@ -4,16 +4,21 @@ import hashlib
 import hmac
 import json
 import logging
+import os
+import re
 import secrets
+import tempfile
 import threading
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
+from pathlib import Path
+from urllib.parse import quote, urlparse
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy import desc, inspect, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -115,6 +120,8 @@ DEVICE_OFFLINE_AFTER = timedelta(seconds=30)
 app = FastAPI(title="Orbit Quest Management API", version="0.1.0")
 logger = logging.getLogger("orbit.updates")
 update_stop_event = threading.Event()
+UPDATE_VERSION_PATTERN = re.compile(r"^\d+(?:\.\d+){1,3}$")
+UPDATE_CHECKSUM_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -122,6 +129,63 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def update_apk_path(checksum: str | None) -> Path | None:
+    if not checksum or UPDATE_CHECKSUM_PATTERN.fullmatch(checksum) is None:
+        return None
+    return Path(settings.update_storage_dir) / f"{checksum.lower()}.apk"
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    if UPDATE_VERSION_PATTERN.fullmatch(candidate) is None or UPDATE_VERSION_PATTERN.fullmatch(current) is None:
+        return False
+    candidate_parts = tuple(int(part) for part in candidate.split("."))
+    current_parts = tuple(int(part) for part in current.split("."))
+    padded_length = max(len(candidate_parts), len(current_parts))
+    return candidate_parts + (0,) * (padded_length - len(candidate_parts)) > current_parts + (0,) * (padded_length - len(current_parts))
+
+
+def download_update_asset(download_url: str, checksum: str, expected_size: int | None) -> Path:
+    destination = update_apk_path(checksum)
+    if destination is None:
+        raise ValueError("APK nemá platný SHA-256 digest.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    request = urllib.request.Request(
+        download_url,
+        headers={
+            "Accept": "application/octet-stream",
+            "User-Agent": "Orbit-Quest-Management",
+        },
+    )
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent,
+            prefix=".orbit-update-",
+            suffix=".part",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            digest = hashlib.sha256()
+            downloaded_size = 0
+            with urllib.request.urlopen(request, timeout=60) as response:
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    temporary_file.write(chunk)
+                    digest.update(chunk)
+                    downloaded_size += len(chunk)
+            if expected_size is not None and downloaded_size != expected_size:
+                raise ValueError("Velikost staženého APK neodpovídá GitHub Release.")
+            if digest.hexdigest() != checksum.lower():
+                raise ValueError("SHA-256 staženého APK neodpovídá GitHub Release.")
+        os.replace(temporary_path, destination)
+        return destination
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def refresh_github_update() -> None:
@@ -140,6 +204,9 @@ def refresh_github_update() -> None:
         logger.warning("GitHub release se nepodařilo načíst: %s", error)
         return
 
+    if not isinstance(release, dict):
+        logger.warning("Odpověď GitHub Releases nemá očekávaný formát.")
+        return
     assets = release.get("assets", [])
     apk_asset = next(
         (asset for asset in assets if str(asset.get("name", "")).lower().endswith(".apk")),
@@ -150,23 +217,45 @@ def refresh_github_update() -> None:
         return
     version = str(release.get("tag_name", "")).removeprefix("v").strip()
     download_url = apk_asset.get("browser_download_url")
-    if not version or not download_url:
+    parsed_download_url = urlparse(download_url or "")
+    if (
+        UPDATE_VERSION_PATTERN.fullmatch(version) is None
+        or parsed_download_url.scheme != "https"
+        or parsed_download_url.hostname != "github.com"
+    ):
         logger.warning("GitHub release nemá platnou verzi nebo URL APK.")
         return
 
     checksum = apk_asset.get("digest")
     if isinstance(checksum, str) and checksum.startswith("sha256:"):
         checksum = checksum.removeprefix("sha256:")
-    if not isinstance(checksum, str) or len(checksum) != 64:
+    if not isinstance(checksum, str) or UPDATE_CHECKSUM_PATTERN.fullmatch(checksum) is None:
         logger.warning("APK asset release %s nemá SHA-256 digest.", version)
         return
+    expected_size = apk_asset.get("size")
+    if not isinstance(expected_size, int) or expected_size <= 0:
+        expected_size = None
+
     with SessionLocal() as db:
         package = db.scalar(select(UpdatePackage).where(UpdatePackage.version == version))
+        existing_path = update_apk_path(checksum)
+        if package is not None and package.checksum == checksum and existing_path is not None and existing_path.is_file():
+            return
+
+    try:
+        download_update_asset(download_url, checksum, expected_size)
+    except (OSError, urllib.error.URLError, ValueError) as error:
+        logger.warning("APK release %s se nepodařilo stáhnout a ověřit: %s", version, error)
+        return
+
+    with SessionLocal() as db:
+        package = db.scalar(select(UpdatePackage).where(UpdatePackage.version == version))
+        backend_download_url = f"/api/updates/{quote(version, safe='')}/download"
         if package is None:
-            package = UpdatePackage(version=version, download_url=download_url, checksum=checksum)
+            package = UpdatePackage(version=version, download_url=backend_download_url, checksum=checksum)
             db.add(package)
         else:
-            package.download_url = download_url
+            package.download_url = backend_download_url
             package.checksum = checksum
         db.commit()
 
@@ -347,12 +436,19 @@ async def require_authentication(request: Request, call_next):
             and path_parts[3] == "commands"
         )
     )
+    public_agent_update_download = (
+        request.method == "GET"
+        and len(path_parts) == 4
+        and path_parts[:2] == ["api", "updates"]
+        and path_parts[3] == "download"
+    )
     if (
         request.method == "OPTIONS"
         or not path.startswith("/api/")
         or path in PUBLIC_API_PATHS
         or public_pairing_status
         or public_agent_command
+        or public_agent_update_download
     ):
         return await call_next(request)
     with SessionLocal() as db:
@@ -753,7 +849,24 @@ def delete_device_group(group_id: str, request: Request, db: Session = Depends(g
 
 @app.get("/api/updates/latest", response_model=UpdatePackageRead | None, tags=["updates"])
 def latest_update(db: Session = Depends(get_db)):
-    return db.scalar(select(UpdatePackage).order_by(desc(UpdatePackage.created_at)).limit(1))
+    package = db.scalar(select(UpdatePackage).order_by(desc(UpdatePackage.created_at)).limit(1))
+    apk_path = update_apk_path(package.checksum) if package is not None else None
+    if package is None or apk_path is None or not apk_path.is_file():
+        return None
+    return package
+
+
+@app.get("/api/updates/{version}/download", tags=["updates"])
+def download_update(version: str, db: Session = Depends(get_db)) -> FileResponse:
+    package = db.scalar(select(UpdatePackage).where(UpdatePackage.version == version))
+    apk_path = update_apk_path(package.checksum) if package is not None else None
+    if package is None or apk_path is None or not apk_path.is_file():
+        raise HTTPException(status_code=404, detail="Balíček aktualizace nebyl nalezen.")
+    return FileResponse(
+        apk_path,
+        media_type="application/vnd.android.package-archive",
+        filename=f"orbit-agent-{version}.apk",
+    )
 
 
 def pin_digest(nonce: str, pin: str) -> str:
@@ -977,8 +1090,11 @@ def create_command(device_id: str, data: CommandCreate, db: Session = Depends(ge
     payload = data.payload
     if data.type == CommandType.update:
         latest = db.scalar(select(UpdatePackage).order_by(desc(UpdatePackage.created_at)).limit(1))
-        if latest is None or not latest.download_url:
+        apk_path = update_apk_path(latest.checksum) if latest is not None else None
+        if latest is None or not latest.download_url or apk_path is None or not apk_path.is_file():
             raise HTTPException(status_code=409, detail="Není dostupná žádná aktualizace Orbit Agenta.")
+        if device.firmware_version and not is_newer_version(latest.version, device.firmware_version):
+            raise HTTPException(status_code=409, detail="Headset už používá nejnovější verzi Orbit Agenta.")
         payload = {
             "version": latest.version,
             "download_url": latest.download_url,

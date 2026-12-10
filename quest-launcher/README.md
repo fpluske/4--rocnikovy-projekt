@@ -102,9 +102,10 @@ a aplikace se vrátí do párovacího režimu.
 
 ## Aktualizace Orbit Agenta
 
-Backend sleduje nejnovější GitHub Release repozitáře a u headsetů se starší
-verzí zobrazí v dashboardu tlačítko **Aktualizovat**. Agent jako Device Owner
-stáhne APK z GitHubu, ověří jeho SHA-256 digest, nainstaluje ho přes
+Backend pravidelně kontroluje nejnovější GitHub Release, APK stáhne, ověří
+SHA-256 digest a uloží do svého persistentního úložiště. Dashboard nabídne
+**Aktualizovat** pouze headsetům se starší verzí. Po kliknutí Agent otevře
+obrazovku s průběhem, stáhne APK z backendu, ověří digest, nainstaluje ho přes
 `PackageInstaller` a po úspěchu headset restartuje. Release APK musí být
 podepsané stejným klíčem jako nainstalovaný Agent a musí mít vyšší
 `versionCode`; samotné zvýšení `versionName` pro Android instalaci nestačí.

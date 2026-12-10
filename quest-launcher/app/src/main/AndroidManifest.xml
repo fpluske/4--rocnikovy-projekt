@@ -23,7 +23,11 @@
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTop"
+            android:screenOrientation="landscape"
             android:exported="true">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="720dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

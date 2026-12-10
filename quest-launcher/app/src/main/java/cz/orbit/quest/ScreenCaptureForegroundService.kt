@@ -189,7 +189,11 @@ class ScreenCaptureForegroundService : Service() {
                                 if (peerConnection == null || !remoteDescriptionReady) pendingCandidates += iceCandidate
                                 else peerConnection?.addIceCandidate(iceCandidate)
                             }
-                            "hangup" -> stopPeerConnection()
+                            "hangup" -> if (direction == "web_to_headset") {
+                                launchActivity(MainActivity.ACTION_STOP_WEB_RECEIVE, null, null)
+                            } else {
+                                stopPeerConnection()
+                            }
                         }
 
                     } catch (error: JSONException) {
@@ -206,9 +210,9 @@ class ScreenCaptureForegroundService : Service() {
         )
     }
 
-    private fun launchActivity(action: String, offer: String, candidates: List<org.webrtc.IceCandidate>?) {
+    private fun launchActivity(action: String, offer: String?, candidates: List<org.webrtc.IceCandidate>?) {
         val now = System.currentTimeMillis()
-        if (now - lastActivityLaunchAt < ACTIVITY_LAUNCH_COOLDOWN_MS) return
+        if (action != MainActivity.ACTION_STOP_WEB_RECEIVE && now - lastActivityLaunchAt < ACTIVITY_LAUNCH_COOLDOWN_MS) return
         lastActivityLaunchAt = now
         val candidatesJson = org.json.JSONArray().apply {
             candidates.orEmpty().forEach { candidate ->
@@ -221,7 +225,7 @@ class ScreenCaptureForegroundService : Service() {
         startActivity(Intent(this, MainActivity::class.java).apply {
             this.action = action
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(MainActivity.EXTRA_WEB_OFFER, offer)
+            offer?.let { putExtra(MainActivity.EXTRA_WEB_OFFER, it) }
             putExtra(MainActivity.EXTRA_WEB_CANDIDATES, candidatesJson.toString())
         })
     }

@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     auth_cookie_secure: bool = False
     github_repository: str = "fpluske/4--rocnikovy-projekt"
     github_update_interval_seconds: int = 3600
+    update_storage_dir: str = "./data/updates"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

@@ -43,7 +43,8 @@ migracemi.
 - **`commands`** – fronta příkazů pro zařízení (`restart`, `shutdown`, `lock`,
   `unlock`, `update`) a jejich životní cyklus
   (`queued` → `sent` → `acknowledged` → `completed` nebo `failed`).
-- **`update_packages`** – metadata budoucích balíčků aktualizací, URL a checksum.
+- **`update_packages`** – verze aktualizace, checksum a backendová download URL
+  pro APK uložené v persistentním Docker volume.
 - **`audit_events`** – neměnitelný základ auditní historie registrací, příkazů
   a pozdějších heartbeatů.
 - **`pairing_requests`** – krátkodobé discovery žádosti s nonce, hashí PINu,
@@ -141,11 +142,13 @@ Dashboard zobrazuje aktuální verzi Horizon OS a stav čekající systémové
 aktualizace nahlášené Device Owner agentem. Zobrazuje také verzi Orbit Agenta a porovnává ji
 s nejnovějším záznamem v tabulce `update_packages`. Pokud je novější balíček
 dostupný, zobrazí jeho verzi a nabídne aktualizaci. Backend kontroluje nejnovější
-GitHub Release každou hodinu (nastavení `GITHUB_UPDATE_INTERVAL_SECONDS`).
-Release musí obsahovat APK asset a GitHub SHA-256 digest; agent APK stáhne,
-digest ověří, nainstaluje jako Device Owner a po úspěšné instalaci headset
-restartuje. APK musí mít stejný podpis jako již nainstalovaný Agent a vyšší
-Android `versionCode`.
+GitHub Release každou hodinu (nastavení `GITHUB_UPDATE_INTERVAL_SECONDS`), APK
+sám stáhne, ověří GitHub SHA-256 digest a uloží do persistentního volume
+`orbit-data` (adresář lze změnit přes `UPDATE_STORAGE_DIR`). Tlačítko se zobrazí
+teprve po úspěšném stažení a ověření. Headset pak APK stahuje z backendu,
+zobrazuje průběh stahování a instalace, instaluje ho jako Device Owner a po
+úspěšné instalaci restartuje. APK musí mít stejný podpis jako již nainstalovaný
+Agent a vyšší Android `versionCode`.
 
 Aktualizace se vydává jako GitHub Release v repozitáři nastaveném přes
 `GITHUB_REPOSITORY`. APK lze sestavit s verzí a monotónním Android kódem:

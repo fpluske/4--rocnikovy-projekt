@@ -2,10 +2,12 @@ package cz.orbit.quest
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.SharedPreferences
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +19,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.util.Log
@@ -49,23 +52,6 @@ import org.webrtc.VideoTrack
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.RendererCommon
-import kotlin.math.roundToInt
-
-private class AspectRatioLayout(context: Context) : FrameLayout(context) {
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val availableWidth = MeasureSpec.getSize(widthMeasureSpec)
-        val availableHeight = MeasureSpec.getSize(heightMeasureSpec)
-        val width = minOf(availableWidth, (availableHeight * 16f / 9f).roundToInt())
-        val height = minOf(availableHeight, (availableWidth * 9f / 16f).roundToInt())
-        val measuredWidth = if (width > 0) width else availableWidth
-        val measuredHeight = if (height > 0) height else availableHeight
-        setMeasuredDimension(measuredWidth, measuredHeight)
-        measureChildren(
-            MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY),
-        )
-    }
-}
 
 class MainActivity : Activity() {
     companion object {
@@ -84,8 +70,10 @@ class MainActivity : Activity() {
         const val PENDING_PAIRING_ID = "pending_pairing_id"
         const val LOCKED = "locked"
         const val SCREEN_CAPTURE_REQUEST = 1001
+        const val ACTION_SHOW_UPDATE_PROGRESS = "cz.orbit.quest.action.SHOW_UPDATE_PROGRESS"
         const val ACTION_START_SCREEN_CAPTURE = "cz.orbit.quest.action.START_SCREEN_CAPTURE"
         const val ACTION_START_WEB_RECEIVE = "cz.orbit.quest.action.START_WEB_RECEIVE"
+        const val ACTION_STOP_WEB_RECEIVE = "cz.orbit.quest.action.STOP_WEB_RECEIVE"
         const val EXTRA_WEB_OFFER = "web_offer"
         const val EXTRA_WEB_CANDIDATES = "web_candidates"
     }
@@ -149,6 +137,21 @@ class MainActivity : Activity() {
     private val pendingWebToHeadsetCandidates = mutableListOf<org.webrtc.IceCandidate>()
     private var renderEglBase: EglBase? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
+    private var updateProgressCommandId: String? = null
+    private var updateProgressBar: ProgressBar? = null
+    private var updateProgressMessage: TextView? = null
+    private var updateProgressPercent: TextView? = null
+    private var updateProgressReceiverRegistered = false
+    private val updateProgressReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getStringExtra(CommandExecutionService.EXTRA_UPDATE_COMMAND_ID) != updateProgressCommandId) return
+            renderUpdateProgress(
+                intent.getIntExtra(CommandExecutionService.EXTRA_UPDATE_PROGRESS, 0),
+                intent.getStringExtra(CommandExecutionService.EXTRA_UPDATE_MESSAGE).orEmpty(),
+                intent.getBooleanExtra(CommandExecutionService.EXTRA_UPDATE_INDETERMINATE, false),
+            )
+        }
+    }
     private var iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
     )
@@ -238,7 +241,7 @@ class MainActivity : Activity() {
             it.visibility = View.GONE
             remoteRenderer = it
         }
-        val rendererContainer = AspectRatioLayout(this).apply {
+        val rendererContainer = FrameLayout(this).apply {
             setBackgroundColor(0xff000000.toInt())
             addView(renderer, FrameLayout.LayoutParams(-1, -1))
         }
@@ -251,6 +254,13 @@ class MainActivity : Activity() {
         }
         mainContent = content
         setContentView(content)
+        val updateProgressFilter = IntentFilter(CommandExecutionService.ACTION_UPDATE_PROGRESS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(updateProgressReceiver, updateProgressFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(updateProgressReceiver, updateProgressFilter)
+        }
+        updateProgressReceiverRegistered = true
         updatePairingControls()
         if (preferences.getBoolean(LOCKED, false)) {
             window.decorView.post { enterKioskMode() }
@@ -270,7 +280,11 @@ class MainActivity : Activity() {
             isPaired() -> {
                 startAgentService()
                 startScreenCaptureService()
-                if (intent?.action != ACTION_START_WEB_RECEIVE && intent?.action != ACTION_START_SCREEN_CAPTURE) {
+                if (
+                    intent?.action != ACTION_START_WEB_RECEIVE
+                    && intent?.action != ACTION_START_SCREEN_CAPTURE
+                    && intent?.action != ACTION_SHOW_UPDATE_PROGRESS
+                ) {
                     requestScreenCapturePermissionIfNeeded()
                 }
             }
@@ -291,6 +305,10 @@ class MainActivity : Activity() {
         renderEglBase?.release()
         peerFactory?.dispose()
         peerFactory = null
+        if (updateProgressReceiverRegistered) {
+            unregisterReceiver(updateProgressReceiver)
+            updateProgressReceiverRegistered = false
+        }
         super.onDestroy()
     }
 
@@ -363,7 +381,11 @@ class MainActivity : Activity() {
                                 else connection.addIceCandidate(iceCandidate)
                             }
                         }
-                        "hangup" -> if (direction == "web_to_headset") runOnUiThread { stopWebToHeadset() } else runOnUiThread { stopPeerConnection() }
+                        "hangup" -> if (direction == "web_to_headset") {
+                            runOnUiThread { closeWebToHeadsetWindow() }
+                        } else {
+                            runOnUiThread { stopPeerConnection() }
+                        }
                     }
 
                 } catch (error: JSONException) {
@@ -429,6 +451,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopWebToHeadset() {
+        pendingWebToHeadsetOffer = null
         remoteRenderer?.let { webToHeadsetVideoTrack?.removeSink(it) }
         webToHeadsetVideoTrack = null
         webToHeadsetPeerConnection?.close()
@@ -437,6 +460,11 @@ class MainActivity : Activity() {
         webToHeadsetRemoteDescriptionReady = false
         remoteRenderer?.visibility = View.GONE
         if (::mainScroll.isInitialized) mainScroll.visibility = View.VISIBLE
+    }
+
+    private fun closeWebToHeadsetWindow() {
+        stopWebToHeadset()
+        if (!isFinishing) finishAndRemoveTask()
     }
 
     private fun loadIceServersAndConnect() {
@@ -832,6 +860,7 @@ class MainActivity : Activity() {
             ACTION_UNLOCK -> window.decorView.post {
                 executeKioskCommand(intent) { exitKioskMode() }
             }
+            ACTION_SHOW_UPDATE_PROGRESS -> window.decorView.post { showUpdateProgress(intent) }
             ACTION_START_SCREEN_CAPTURE -> window.decorView.post {
                 pendingOffer = intent.getStringExtra(EXTRA_WEB_OFFER)?.let {
                     SessionDescription(SessionDescription.Type.OFFER, it)
@@ -855,7 +884,68 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            ACTION_STOP_WEB_RECEIVE -> window.decorView.post { closeWebToHeadsetWindow() }
         }
+    }
+
+    private fun showUpdateProgress(intent: Intent?) {
+        updateProgressCommandId = intent?.getStringExtra(CommandExecutionService.EXTRA_UPDATE_COMMAND_ID)
+            ?: preferences.getString(CommandExecutionService.PREF_UPDATE_COMMAND_ID, null)
+        val version = intent?.getStringExtra(CommandExecutionService.EXTRA_UPDATE_VERSION)
+            ?: preferences.getString(CommandExecutionService.PREF_UPDATE_VERSION, null)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
+            setBackgroundColor(0xff101820.toInt())
+        }
+        root.addView(TextView(this).apply {
+            text = "Orbit Agent se aktualizuje"
+            textSize = 32f
+            gravity = Gravity.CENTER
+            setTextColor(0xffffffff.toInt())
+        })
+        if (!version.isNullOrBlank()) {
+            root.addView(TextView(this).apply {
+                text = "Verze $version"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setTextColor(0xffc7d2d9.toInt())
+                setPadding(0, 12, 0, 24)
+            })
+        }
+        updateProgressMessage = TextView(this).apply {
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(0xffffffff.toInt())
+        }
+        root.addView(updateProgressMessage)
+        updateProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+        }
+        root.addView(updateProgressBar, LinearLayout.LayoutParams(-1, 48).apply {
+            topMargin = 24
+        })
+        updateProgressPercent = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(0xffc7d2d9.toInt())
+            setPadding(0, 12, 0, 0)
+        }
+        root.addView(updateProgressPercent)
+        setContentView(root)
+        renderUpdateProgress(
+            preferences.getInt(CommandExecutionService.PREF_UPDATE_PROGRESS, 0),
+            preferences.getString(CommandExecutionService.PREF_UPDATE_MESSAGE, "Připravuji aktualizaci…").orEmpty(),
+            preferences.getBoolean(CommandExecutionService.PREF_UPDATE_INDETERMINATE, true),
+        )
+    }
+
+    private fun renderUpdateProgress(progress: Int, message: String, indeterminate: Boolean) {
+        updateProgressBar?.isIndeterminate = indeterminate
+        updateProgressBar?.progress = progress.coerceIn(0, 100)
+        updateProgressMessage?.text = message
+        updateProgressPercent?.text = if (indeterminate) "" else "${progress.coerceIn(0, 100)} %"
     }
 
     private fun executeKioskCommand(intent: Intent, action: () -> Unit) {

@@ -10,6 +10,7 @@ services:
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-fpluske/4--rocnikovy-projekt}
       GITHUB_UPDATE_INTERVAL_SECONDS: ${GITHUB_UPDATE_INTERVAL_SECONDS:-3600}
+      UPDATE_STORAGE_DIR: ${UPDATE_STORAGE_DIR:-./data/updates}
     ports:
       - "8000:8000"
     volumes:

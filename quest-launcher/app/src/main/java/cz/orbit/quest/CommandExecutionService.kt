@@ -28,6 +28,20 @@ class CommandExecutionService : Service() {
         const val EXTRA_BASE_URL = "base_url"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_COMMAND = "command"
+        const val ACTION_UPDATE_PROGRESS = "cz.orbit.quest.action.UPDATE_PROGRESS"
+        const val EXTRA_UPDATE_COMMAND_ID = "update_command_id"
+        const val EXTRA_UPDATE_VERSION = "update_version"
+        const val EXTRA_UPDATE_PROGRESS = "update_progress"
+        const val EXTRA_UPDATE_MESSAGE = "update_message"
+        const val EXTRA_UPDATE_INDETERMINATE = "update_indeterminate"
+        const val PREF_UPDATE_COMMAND_ID = "update_command_id"
+        const val PREF_UPDATE_VERSION = "update_version"
+        const val PREF_UPDATE_PROGRESS = "update_progress"
+        const val PREF_UPDATE_MESSAGE = "update_message"
+        const val PREF_UPDATE_INDETERMINATE = "update_indeterminate"
+        private const val PREFS = "orbit_quest"
+        private val VERSION_PATTERN = Regex("[0-9]+(\\.[0-9]+){1,3}")
+        private val CHECKSUM_PATTERN = Regex("[0-9a-fA-F]{64}")
         private val PROTECTED_PACKAGES = setOf(
             "com.oculus.vrshell",
             "com.meta.systemui",
@@ -94,40 +108,110 @@ class CommandExecutionService : Service() {
 
     private fun updateAgent(baseUrl: String, deviceId: String, commandId: String, command: JSONObject) {
         val payload = command.optJSONObject("payload")
-        val downloadUrl = payload?.optString("download_url").orEmpty()
+        val version = payload?.optString("version").orEmpty()
+        val downloadPath = payload?.optString("download_url").orEmpty()
         val checksum = payload?.optString("checksum").orEmpty()
-        if (!downloadUrl.startsWith("https://github.com/")) {
-            updateCommand(baseUrl, deviceId, commandId, "failed", "Aktualizace má nepovolený zdroj.")
+        if (!VERSION_PATTERN.matches(version) || downloadPath != "/api/updates/$version/download") {
+            failUpdate(baseUrl, deviceId, commandId, version, "Aktualizace nemá platnou verzi nebo adresu.")
             return
         }
-        if (checksum.isBlank()) {
-            updateCommand(baseUrl, deviceId, commandId, "failed", "Aktualizace nemá kontrolní součet.")
+        if (!CHECKSUM_PATTERN.matches(checksum)) {
+            failUpdate(baseUrl, deviceId, commandId, version, "Aktualizace nemá platný SHA-256 kontrolní součet.")
             return
         }
-        if (!updateCommand(baseUrl, deviceId, commandId, "acknowledged", null)) return
+        publishUpdateProgress(commandId, version, 0, "Připravuji aktualizaci…", true)
+        launchUpdateProgress(commandId, version)
+        if (!updateCommand(baseUrl, deviceId, commandId, "acknowledged", null)) {
+            failUpdate(baseUrl, deviceId, commandId, version, "Backend nepotvrdil zahájení aktualizace.")
+            return
+        }
         val apkFile = File.createTempFile("orbit-agent-", ".apk", cacheDir)
         try {
-            downloadApk(downloadUrl, apkFile)
+            val downloadUrl = baseUrl.trimEnd('/') + downloadPath
+            downloadApk(downloadUrl, apkFile) { progress, indeterminate ->
+                publishUpdateProgress(
+                    commandId,
+                    version,
+                    progress,
+                    "Stahuji Orbit Agent $version…",
+                    indeterminate,
+                )
+            }
+            publishUpdateProgress(commandId, version, 72, "Ověřuji stažený balíček…", false)
             if (sha256(apkFile) != checksum.lowercase()) {
                 throw IOException("Kontrolní součet APK nesouhlasí.")
             }
-            if (!installApk(apkFile)) {
-                updateCommand(baseUrl, deviceId, commandId, "failed", "Android instalaci APK odmítl.")
+            val installError = installApk(apkFile, commandId, version)
+            if (installError != null) {
+                failUpdate(baseUrl, deviceId, commandId, version, "Android instalaci APK odmítl: $installError")
                 return
             }
+            publishUpdateProgress(commandId, version, 100, "Aktualizace nainstalována. Restartuji headset…", false)
             updateCommand(baseUrl, deviceId, commandId, "completed", null)
             getSystemService(DevicePolicyManager::class.java).reboot(
                 ComponentName(this, OrbitDeviceAdminReceiver::class.java),
             )
         } catch (error: Exception) {
             Log.w("OrbitQuest", "Aktualizaci Orbit Agenta se nepodařilo nainstalovat.", error)
-            updateCommand(baseUrl, deviceId, commandId, "failed", error.message ?: "Aktualizace selhala.")
+            failUpdate(baseUrl, deviceId, commandId, version, error.message ?: "Aktualizace selhala.")
         } finally {
             apkFile.delete()
         }
     }
 
-    private fun downloadApk(downloadUrl: String, destination: File) {
+    private fun launchUpdateProgress(commandId: String, version: String) {
+        try {
+            startActivity(Intent(this, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_SHOW_UPDATE_PROGRESS
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_UPDATE_COMMAND_ID, commandId)
+                putExtra(EXTRA_UPDATE_VERSION, version)
+            })
+        } catch (error: Exception) {
+            Log.w("OrbitQuest", "Obrazovku průběhu aktualizace se nepodařilo otevřít.", error)
+        }
+    }
+
+    private fun publishUpdateProgress(
+        commandId: String,
+        version: String,
+        progress: Int,
+        message: String,
+        indeterminate: Boolean,
+    ) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(PREF_UPDATE_COMMAND_ID, commandId)
+            .putString(PREF_UPDATE_VERSION, version)
+            .putInt(PREF_UPDATE_PROGRESS, progress)
+            .putString(PREF_UPDATE_MESSAGE, message)
+            .putBoolean(PREF_UPDATE_INDETERMINATE, indeterminate)
+            .apply()
+        sendBroadcast(Intent(ACTION_UPDATE_PROGRESS).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_UPDATE_COMMAND_ID, commandId)
+            putExtra(EXTRA_UPDATE_VERSION, version)
+            putExtra(EXTRA_UPDATE_PROGRESS, progress)
+            putExtra(EXTRA_UPDATE_MESSAGE, message)
+            putExtra(EXTRA_UPDATE_INDETERMINATE, indeterminate)
+        })
+    }
+
+    private fun failUpdate(
+        baseUrl: String,
+        deviceId: String,
+        commandId: String,
+        version: String,
+        message: String,
+    ) {
+        publishUpdateProgress(commandId, version, 0, message, false)
+        updateCommand(baseUrl, deviceId, commandId, "failed", message)
+    }
+
+    private fun downloadApk(
+        downloadUrl: String,
+        destination: File,
+        onProgress: (Int, Boolean) -> Unit,
+    ) {
         val connection = (URI(downloadUrl).toURL().openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 60_000
@@ -135,8 +219,31 @@ class CommandExecutionService : Service() {
         }
         try {
             if (connection.responseCode !in 200..299) throw IOException("Stažení APK selhalo: HTTP ${connection.responseCode}")
+            val expectedSize = connection.contentLengthLong
+            var downloadedSize = 0L
+            var lastReportedProgress = -1
             connection.inputStream.use { input ->
-                destination.outputStream().use { output -> input.copyTo(output) }
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var read = input.read(buffer)
+                    while (read >= 0) {
+                        if (read > 0) {
+                            output.write(buffer, 0, read)
+                            downloadedSize += read
+                            if (expectedSize > 0) {
+                                val progress = (downloadedSize * 70 / expectedSize).toInt().coerceIn(0, 70)
+                                if (progress != lastReportedProgress) {
+                                    lastReportedProgress = progress
+                                    onProgress(progress, false)
+                                }
+                            }
+                        }
+                        read = input.read(buffer)
+                    }
+                }
+            }
+            if (expectedSize > 0 && downloadedSize != expectedSize) {
+                throw IOException("Stažení APK nebylo úplné.")
             }
         } finally {
             connection.disconnect()
@@ -156,22 +263,41 @@ class CommandExecutionService : Service() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun installApk(apkFile: File): Boolean {
+    private fun installApk(apkFile: File, commandId: String, version: String): String? {
         val packageInstaller = packageManager.packageInstaller
         val session = packageInstaller.openSession(
             packageInstaller.createSession(
-                PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL),
+                PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                    setAppPackageName(packageName)
+                },
             ),
         )
         val action = "${packageName}.UPDATE_${UUID.randomUUID()}"
         val latch = CountDownLatch(1)
-        var successful = false
+        var installStatus = PackageInstaller.STATUS_FAILURE
+        var installStatusMessage: String? = null
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: android.content.Context, intent: Intent) {
-                successful = intent.getIntExtra(
-                    PackageInstaller.EXTRA_STATUS,
-                    PackageInstaller.STATUS_FAILURE,
-                ) == PackageInstaller.STATUS_SUCCESS
+                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    @Suppress("DEPRECATION")
+                    val confirmationIntent = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (confirmationIntent != null) {
+                        publishUpdateProgress(commandId, version, 90, "Čeká se na potvrzení instalace…", true)
+                        try {
+                            confirmationIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(confirmationIntent)
+                            return
+                        } catch (error: Exception) {
+                            installStatusMessage = "Nelze otevřít potvrzení instalace: ${error.message.orEmpty()}"
+                        }
+                    } else {
+                        installStatusMessage = "Android požaduje potvrzení instalace."
+                    }
+                } else {
+                    installStatusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                }
+                installStatus = status
                 latch.countDown()
             }
         }
@@ -182,19 +308,46 @@ class CommandExecutionService : Service() {
         }
         try {
             session.openWrite("base.apk", 0, apkFile.length()).use { output ->
-                apkFile.inputStream().use { input -> input.copyTo(output) }
+                val totalSize = apkFile.length()
+                var copiedSize = 0L
+                var lastReportedProgress = -1
+                apkFile.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var read = input.read(buffer)
+                    while (read >= 0) {
+                        if (read > 0) {
+                            output.write(buffer, 0, read)
+                            copiedSize += read
+                            val progress = (72 + copiedSize * 16 / totalSize).toInt().coerceIn(72, 88)
+                            if (progress != lastReportedProgress) {
+                                lastReportedProgress = progress
+                                publishUpdateProgress(commandId, version, progress, "Připravuji instalaci…", false)
+                            }
+                        }
+                        read = input.read(buffer)
+                    }
+                }
                 session.fsync(output)
             }
+            publishUpdateProgress(commandId, version, 90, "Instaluji aktualizaci…", true)
             session.commit(
                 PendingIntent.getBroadcast(
                     this,
                     0,
-                    Intent(action),
+                    Intent(action).setPackage(packageName),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 ).intentSender,
             )
-            if (!latch.await(90, TimeUnit.SECONDS)) return false
-            return successful
+            if (!latch.await(90, TimeUnit.SECONDS)) {
+                return "Vypršel časový limit při čekání na výsledek instalace."
+            }
+            if (installStatus == PackageInstaller.STATUS_SUCCESS) return null
+            val statusMessage = installStatusMessage?.takeIf { it.isNotBlank() }?.take(400)
+            return if (statusMessage == null) {
+                "PackageInstaller status $installStatus."
+            } else {
+                "PackageInstaller status $installStatus: $statusMessage"
+            }
         } finally {
             unregisterReceiver(receiver)
             session.close()

@@ -394,7 +394,7 @@ function Dashboard({ user, onLogout }) {
               <button className="web-share-button" disabled={device.status !== "online"} onClick={() => openWebShare(device)} title="Sdílet obrazovku webu do headsetu">Web → headset</button>
               <InstalledAppsButton apps={device.installed_apps || []} onClick={() => setAppsDevice(device)} />
               <button onClick={() => sendCommand(device, "restart")}>Restart</button>
-              {updateAvailable && <button className="primary" disabled={device.status !== "online"} onClick={() => sendCommand(device, "update")}>Aktualizovat</button>}
+              {updateAvailable && <button className="primary" disabled={device.status !== "online"} onClick={() => sendCommand(device, "update")}>Aktualizovat · {latestUpdate.version}</button>}
               <button onClick={() => toggleDeviceLock(device)}>{lockedDeviceIds.includes(device.id) ? "Odemknout" : "Uzamknout"}</button>
               {user.role === "admin" && <button className="danger" onClick={() => removeDevice(device)}>Odstranit</button>}
               <button className="details-toggle" onClick={() => toggleDeviceDetails(device.id)} aria-expanded={isExpanded} aria-label={`${isExpanded ? "Skrýt" : "Zobrazit"} podrobnosti zařízení ${device.name}`}>
