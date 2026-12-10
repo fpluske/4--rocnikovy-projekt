@@ -1038,6 +1038,33 @@ def heartbeat(
             message=f"Příkaz {getattr(pending_restart.type, 'value', pending_restart.type)} byl dokončen po restartu zařízení.",
             metadata_json={"command_id": pending_restart.id},
         ))
+    pending_update = db.scalar(
+        select(Command)
+        .where(
+            Command.device_id == device.id,
+            Command.type == CommandType.update,
+            Command.status == CommandStatus.acknowledged,
+        )
+        .order_by(Command.created_at.desc())
+    )
+    target_update_version = pending_update.payload.get("version") if pending_update and pending_update.payload else None
+    if (
+        pending_update is not None
+        and target_update_version
+        and data.firmware_version
+        and (
+            target_update_version == data.firmware_version
+            or is_newer_version(data.firmware_version, target_update_version)
+        )
+    ):
+        pending_update.status = CommandStatus.completed
+        pending_update.completed_at = utc_now()
+        db.add(AuditEvent(
+            device=device,
+            type=EventType.command_completed,
+            message="Příkaz aktualizace byl dokončen po nahlášení nové verze Orbit Agenta.",
+            metadata_json={"command_id": pending_update.id},
+        ))
     db.add(AuditEvent(device=device, type=EventType.heartbeat, message=f"Heartbeat zařízení {device.name}."))
     db.commit()
     db.refresh(device)

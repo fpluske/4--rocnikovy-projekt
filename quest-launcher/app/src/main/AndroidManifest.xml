@@ -53,6 +53,16 @@
             </intent-filter>
         </receiver>
         <receiver
+            android:name=".OrbitUpdateReplacementReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".UpdateInstallStatusReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".AgentConfigurationReceiver"
             android:exported="true" />
         <receiver

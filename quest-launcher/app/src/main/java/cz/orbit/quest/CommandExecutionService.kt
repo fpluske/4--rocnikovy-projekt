@@ -3,12 +3,11 @@ package cz.orbit.quest
 import android.app.Service
 import android.app.ActivityManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
+import android.content.Context
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
-import android.content.IntentFilter
 import android.content.Intent
 import android.os.IBinder
 import android.util.Log
@@ -18,8 +17,6 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import android.content.pm.PackageInstaller
 import org.json.JSONObject
 
@@ -41,6 +38,9 @@ class CommandExecutionService : Service() {
         const val PREF_UPDATE_MESSAGE = "update_message"
         const val PREF_UPDATE_INDETERMINATE = "update_indeterminate"
         const val PREF_UPDATE_IN_PROGRESS = "update_in_progress"
+        const val PREF_UPDATE_BASE_URL = "update_base_url"
+        const val PREF_UPDATE_DEVICE_ID = "update_device_id"
+        const val PREF_UPDATE_REBOOT_REQUESTED = "update_reboot_requested"
         private const val PREFS = "orbit_quest"
         private val VERSION_PATTERN = Regex("[0-9]+(\\.[0-9]+){1,3}")
         private val CHECKSUM_PATTERN = Regex("[0-9a-fA-F]{64}")
@@ -52,6 +52,150 @@ class CommandExecutionService : Service() {
             "com.oculus.home",
             "com.meta.home",
         )
+        private val updateRebootLock = Any()
+
+        internal fun reportStoredUpdateStatus(context: Context, status: String, errorMessage: String?): Boolean {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val baseUrl = preferences.getString(PREF_UPDATE_BASE_URL, null)
+            val deviceId = preferences.getString(PREF_UPDATE_DEVICE_ID, null)
+            val commandId = preferences.getString(PREF_UPDATE_COMMAND_ID, null)
+            if (baseUrl.isNullOrBlank() || deviceId.isNullOrBlank() || commandId.isNullOrBlank()) {
+                Log.w("OrbitQuest", "Uložené údaje aktualizačního příkazu nejsou dostupné.")
+                return false
+            }
+            return patchCommand(context, baseUrl, deviceId, commandId, status, errorMessage)
+        }
+
+        internal fun publishStoredUpdateProgress(
+            context: Context,
+            progress: Int,
+            message: String,
+            indeterminate: Boolean,
+        ) {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val commandId = preferences.getString(PREF_UPDATE_COMMAND_ID, null) ?: return
+            val version = preferences.getString(PREF_UPDATE_VERSION, null) ?: return
+            publishUpdateProgress(context, commandId, version, progress, message, indeterminate)
+        }
+
+        internal fun failStoredUpdate(context: Context, message: String) {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            preferences.edit()
+                .putBoolean(PREF_UPDATE_IN_PROGRESS, false)
+                .putBoolean(PREF_UPDATE_REBOOT_REQUESTED, false)
+                .commit()
+            publishStoredUpdateProgress(context, 0, message, false)
+            if (!reportStoredUpdateStatus(context, "failed", message)) {
+                Log.w("OrbitQuest", "Backend nepotvrdil selhání aktualizace.")
+            }
+        }
+
+        internal fun finishInstalledUpdate(context: Context) {
+            publishStoredUpdateProgress(
+                context,
+                100,
+                "Aktualizace nainstalována. Restartuji headset…",
+                false,
+            )
+            if (!reportStoredUpdateStatus(context, "completed", null)) {
+                Log.w("OrbitQuest", "Backend nepotvrdil dokončení aktualizace; heartbeat stav opraví.")
+            }
+            if (!claimUpdateReboot(context)) return
+            try {
+                context.getSystemService(DevicePolicyManager::class.java).reboot(
+                    ComponentName(context, OrbitDeviceAdminReceiver::class.java),
+                )
+            } catch (error: Exception) {
+                releaseUpdateRebootClaim(context)
+                val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                preferences.edit()
+                    .putBoolean(PREF_UPDATE_IN_PROGRESS, false)
+                    .commit()
+                publishStoredUpdateProgress(
+                    context,
+                    0,
+                    "Aktualizace nainstalována, ale restart headsetu selhal: ${error.message.orEmpty()}",
+                    false,
+                )
+                Log.e("OrbitQuest", "Aktualizace nainstalována, ale restart headsetu selhal.", error)
+            }
+        }
+
+        internal fun claimUpdateReboot(context: Context): Boolean = synchronized(updateRebootLock) {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (
+                !preferences.getBoolean(PREF_UPDATE_IN_PROGRESS, false)
+                || preferences.getBoolean(PREF_UPDATE_REBOOT_REQUESTED, false)
+            ) {
+                return@synchronized false
+            }
+            preferences.edit().putBoolean(PREF_UPDATE_REBOOT_REQUESTED, true).commit()
+        }
+
+        internal fun releaseUpdateRebootClaim(context: Context) = synchronized(updateRebootLock) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_UPDATE_REBOOT_REQUESTED, false)
+                .commit()
+        }
+
+        private fun publishUpdateProgress(
+            context: Context,
+            commandId: String,
+            version: String,
+            progress: Int,
+            message: String,
+            indeterminate: Boolean,
+        ) {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            preferences.edit()
+                .putString(PREF_UPDATE_COMMAND_ID, commandId)
+                .putString(PREF_UPDATE_VERSION, version)
+                .putInt(PREF_UPDATE_PROGRESS, progress)
+                .putString(PREF_UPDATE_MESSAGE, message)
+                .putBoolean(PREF_UPDATE_INDETERMINATE, indeterminate)
+                .apply()
+            context.sendBroadcast(Intent(ACTION_UPDATE_PROGRESS).apply {
+                setPackage(context.packageName)
+                putExtra(EXTRA_UPDATE_COMMAND_ID, commandId)
+                putExtra(EXTRA_UPDATE_VERSION, version)
+                putExtra(EXTRA_UPDATE_PROGRESS, progress)
+                putExtra(EXTRA_UPDATE_MESSAGE, message)
+                putExtra(EXTRA_UPDATE_INDETERMINATE, indeterminate)
+                putExtra(
+                    EXTRA_UPDATE_IN_PROGRESS,
+                    preferences.getBoolean(PREF_UPDATE_IN_PROGRESS, false),
+                )
+            })
+        }
+
+        private fun patchCommand(
+            context: Context,
+            baseUrl: String,
+            deviceId: String,
+            commandId: String,
+            commandStatus: String,
+            errorMessage: String?,
+        ): Boolean {
+            return try {
+                val connection = (URI("$baseUrl/api/devices/$deviceId/commands/$commandId")
+                    .toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PATCH"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val payload = JSONObject().put("status", commandStatus).put("error_message", errorMessage).toString()
+                connection.outputStream.use { it.write(payload.toByteArray()) }
+                val successful = connection.responseCode in 200..299
+                connection.disconnect()
+                successful
+            } catch (error: IOException) {
+                Log.w("OrbitQuest", "Stav příkazu se nepodařilo uložit.", error)
+                false
+            }
+        }
+
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -121,9 +265,18 @@ class CommandExecutionService : Service() {
             failUpdate(baseUrl, deviceId, commandId, version, "Aktualizace nemá platný SHA-256 kontrolní součet.")
             return
         }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+        val updateStateSaved = getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putBoolean(PREF_UPDATE_IN_PROGRESS, true)
-            .apply()
+            .putBoolean(PREF_UPDATE_REBOOT_REQUESTED, false)
+            .putString(PREF_UPDATE_BASE_URL, baseUrl)
+            .putString(PREF_UPDATE_DEVICE_ID, deviceId)
+            .putString(PREF_UPDATE_COMMAND_ID, commandId)
+            .putString(PREF_UPDATE_VERSION, version)
+            .commit()
+        if (!updateStateSaved) {
+            failUpdate(baseUrl, deviceId, commandId, version, "Stav aktualizace se nepodařilo bezpečně uložit.")
+            return
+        }
         publishUpdateProgress(commandId, version, 0, "Připravuji aktualizaci…", true)
         launchUpdateProgress(commandId, version)
         if (!updateCommand(baseUrl, deviceId, commandId, "acknowledged", null)) {
@@ -146,16 +299,7 @@ class CommandExecutionService : Service() {
             if (sha256(apkFile) != checksum.lowercase()) {
                 throw IOException("Kontrolní součet APK nesouhlasí.")
             }
-            val installError = installApk(apkFile, commandId, version)
-            if (installError != null) {
-                failUpdate(baseUrl, deviceId, commandId, version, "Android instalaci APK odmítl: $installError")
-                return
-            }
-            publishUpdateProgress(commandId, version, 100, "Aktualizace nainstalována. Restartuji headset…", false)
-            updateCommand(baseUrl, deviceId, commandId, "completed", null)
-            getSystemService(DevicePolicyManager::class.java).reboot(
-                ComponentName(this, OrbitDeviceAdminReceiver::class.java),
-            )
+            installApk(apkFile, commandId, version)
         } catch (error: Exception) {
             Log.w("OrbitQuest", "Aktualizaci Orbit Agenta se nepodařilo nainstalovat.", error)
             failUpdate(baseUrl, deviceId, commandId, version, error.message ?: "Aktualizace selhala.")
@@ -184,25 +328,7 @@ class CommandExecutionService : Service() {
         message: String,
         indeterminate: Boolean,
     ) {
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-            .putString(PREF_UPDATE_COMMAND_ID, commandId)
-            .putString(PREF_UPDATE_VERSION, version)
-            .putInt(PREF_UPDATE_PROGRESS, progress)
-            .putString(PREF_UPDATE_MESSAGE, message)
-            .putBoolean(PREF_UPDATE_INDETERMINATE, indeterminate)
-            .apply()
-        sendBroadcast(Intent(ACTION_UPDATE_PROGRESS).apply {
-            setPackage(packageName)
-            putExtra(EXTRA_UPDATE_COMMAND_ID, commandId)
-            putExtra(EXTRA_UPDATE_VERSION, version)
-            putExtra(EXTRA_UPDATE_PROGRESS, progress)
-            putExtra(EXTRA_UPDATE_MESSAGE, message)
-            putExtra(EXTRA_UPDATE_INDETERMINATE, indeterminate)
-            putExtra(
-                EXTRA_UPDATE_IN_PROGRESS,
-                getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_UPDATE_IN_PROGRESS, false),
-            )
-        })
+        publishUpdateProgress(this, commandId, version, progress, message, indeterminate)
     }
 
     private fun failUpdate(
@@ -214,7 +340,8 @@ class CommandExecutionService : Service() {
     ) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putBoolean(PREF_UPDATE_IN_PROGRESS, false)
-            .apply()
+            .putBoolean(PREF_UPDATE_REBOOT_REQUESTED, false)
+            .commit()
         publishUpdateProgress(commandId, version, 0, message, false)
         updateCommand(baseUrl, deviceId, commandId, "failed", message)
     }
@@ -275,7 +402,7 @@ class CommandExecutionService : Service() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun installApk(apkFile: File, commandId: String, version: String): String? {
+    private fun installApk(apkFile: File, commandId: String, version: String) {
         val packageInstaller = packageManager.packageInstaller
         val session = packageInstaller.openSession(
             packageInstaller.createSession(
@@ -285,39 +412,6 @@ class CommandExecutionService : Service() {
             ),
         )
         val action = "${packageName}.UPDATE_${UUID.randomUUID()}"
-        val latch = CountDownLatch(1)
-        var installStatus = PackageInstaller.STATUS_FAILURE
-        var installStatusMessage: String? = null
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: android.content.Context, intent: Intent) {
-                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                    @Suppress("DEPRECATION")
-                    val confirmationIntent = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                    if (confirmationIntent != null) {
-                        publishUpdateProgress(commandId, version, 90, "Čeká se na potvrzení instalace…", true)
-                        try {
-                            confirmationIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(confirmationIntent)
-                            return
-                        } catch (error: Exception) {
-                            installStatusMessage = "Nelze otevřít potvrzení instalace: ${error.message.orEmpty()}"
-                        }
-                    } else {
-                        installStatusMessage = "Android požaduje potvrzení instalace."
-                    }
-                } else {
-                    installStatusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                }
-                installStatus = status
-                latch.countDown()
-            }
-        }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, IntentFilter(action), RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(receiver, IntentFilter(action))
-        }
         try {
             session.openWrite("base.apk", 0, apkFile.length()).use { output ->
                 val totalSize = apkFile.length()
@@ -346,22 +440,11 @@ class CommandExecutionService : Service() {
                 PendingIntent.getBroadcast(
                     this,
                     0,
-                    Intent(action).setPackage(packageName),
+                    Intent(this, UpdateInstallStatusReceiver::class.java).setAction(action),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 ).intentSender,
             )
-            if (!latch.await(90, TimeUnit.SECONDS)) {
-                return "Vypršel časový limit při čekání na výsledek instalace."
-            }
-            if (installStatus == PackageInstaller.STATUS_SUCCESS) return null
-            val statusMessage = installStatusMessage?.takeIf { it.isNotBlank() }?.take(400)
-            return if (statusMessage == null) {
-                "PackageInstaller status $installStatus."
-            } else {
-                "PackageInstaller status $installStatus: $statusMessage"
-            }
         } finally {
-            unregisterReceiver(receiver)
             session.close()
         }
     }
@@ -446,23 +529,5 @@ class CommandExecutionService : Service() {
         commandId: String,
         commandStatus: String,
         errorMessage: String?,
-    ): Boolean {
-        return try {
-            val connection = (URI("$baseUrl/api/devices/$deviceId/commands/$commandId").toURL().openConnection() as HttpURLConnection).apply {
-                requestMethod = "PATCH"
-                connectTimeout = 5000
-                readTimeout = 5000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            val payload = JSONObject().put("status", commandStatus).put("error_message", errorMessage).toString()
-            connection.outputStream.use { it.write(payload.toByteArray()) }
-            val successful = connection.responseCode in 200..299
-            connection.disconnect()
-            successful
-        } catch (error: IOException) {
-            Log.w("OrbitQuest", "Stav příkazu se nepodařilo uložit.", error)
-            false
-        }
-    }
+    ): Boolean = patchCommand(this, baseUrl, deviceId, commandId, commandStatus, errorMessage)
 }

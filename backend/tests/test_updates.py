@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["DATABASE_URL"] = "sqlite://"
@@ -13,7 +14,8 @@ from sqlalchemy import select
 
 from app import main
 from app.database import Base, SessionLocal, engine
-from app.models import UpdatePackage
+from app.models import Command, CommandStatus, CommandType, Device, UpdatePackage
+from app.schemas import DeviceHeartbeat
 
 
 class UpdatePackageTests(unittest.TestCase):
@@ -79,3 +81,71 @@ class UpdatePackageTests(unittest.TestCase):
     def test_version_comparison_pads_missing_components(self) -> None:
         self.assertTrue(main.is_newer_version("1.2.10", "1.2.9"))
         self.assertFalse(main.is_newer_version("1.2.0", "1.2"))
+
+    def test_heartbeat_completes_acknowledged_update_when_new_version_is_reported(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        self.db.add(device)
+        self.db.flush()
+        command = Command(
+            device_id=device.id,
+            type=CommandType.update,
+            status=CommandStatus.acknowledged,
+            payload={"version": "1.2.3"},
+        )
+        self.db.add(command)
+        self.db.commit()
+
+        main.heartbeat(
+            DeviceHeartbeat(serial_number=device.serial_number, firmware_version="1.2.3"),
+            SimpleNamespace(client=None),
+            self.db,
+        )
+
+        self.db.refresh(command)
+        self.assertEqual(command.status, CommandStatus.completed)
+        self.assertIsNotNone(command.completed_at)
+
+    def test_heartbeat_does_not_complete_update_when_version_is_unchanged(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        self.db.add(device)
+        self.db.flush()
+        command = Command(
+            device_id=device.id,
+            type=CommandType.update,
+            status=CommandStatus.acknowledged,
+            payload={"version": "1.2.3"},
+        )
+        self.db.add(command)
+        self.db.commit()
+
+        main.heartbeat(
+            DeviceHeartbeat(serial_number=device.serial_number, firmware_version="1.2.2"),
+            SimpleNamespace(client=None),
+            self.db,
+        )
+
+        self.db.refresh(command)
+        self.assertEqual(command.status, CommandStatus.acknowledged)
+        self.assertIsNone(command.completed_at)
+
+    def test_heartbeat_completes_update_when_newer_version_is_reported(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        self.db.add(device)
+        self.db.flush()
+        command = Command(
+            device_id=device.id,
+            type=CommandType.update,
+            status=CommandStatus.acknowledged,
+            payload={"version": "1.2.3"},
+        )
+        self.db.add(command)
+        self.db.commit()
+
+        main.heartbeat(
+            DeviceHeartbeat(serial_number=device.serial_number, firmware_version="1.2.4"),
+            SimpleNamespace(client=None),
+            self.db,
+        )
+
+        self.db.refresh(command)
+        self.assertEqual(command.status, CommandStatus.completed)
