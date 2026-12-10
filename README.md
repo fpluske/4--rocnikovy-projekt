@@ -10,6 +10,23 @@ Požadavky:
 - Docker
 - Docker Compose v2
 
+### Spuštění předpřipravených GitHub Packages image
+
+Pro spuštění image publikovaných do GitHub Container Registry použijte
+samostatný Compose soubor:
+
+```bash
+docker compose -f docker-compose.packages.yml pull
+docker compose -f docker-compose.packages.yml up -d
+```
+
+Tento soubor používá image
+`ghcr.io/fpluske/4--rocnikovy-projekt-backend:latest` a
+`ghcr.io/fpluske/4--rocnikovy-projekt-frontend:latest`. Pokud jsou balíčky
+neveřejné, nejprve se přihlaste do GitHub Container Registry pomocí `docker login ghcr.io`.
+
+Pro lokální sestavení z kódu použijte nadále `docker compose up --build`.
+
 ```bash
 docker compose up --build
 ```

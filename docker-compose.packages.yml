@@ -1,0 +1,34 @@
+services:
+  backend:
+    image: ghcr.io/fpluske/4--rocnikovy-projekt-backend:latest
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/orbit.db}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
+      WEBRTC_ICE_SERVERS: '${WEBRTC_ICE_SERVERS:-[{"urls":["stun:stun.l.google.com:19302"]}]}'
+      AUTH_SECRET: ${AUTH_SECRET:-change-this-auth-secret-before-production}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-fpluske/4--rocnikovy-projekt}
+      GITHUB_UPDATE_INTERVAL_SECONDS: ${GITHUB_UPDATE_INTERVAL_SECONDS:-3600}
+      UPDATE_STORAGE_DIR: ${UPDATE_STORAGE_DIR:-./data/updates}
+    ports:
+      - "8000:8000"
+    volumes:
+      - orbit-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/fpluske/4--rocnikovy-projekt-frontend:latest
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+
+volumes:
+  orbit-data:
