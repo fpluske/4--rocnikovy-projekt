@@ -15,6 +15,8 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,7 +35,7 @@ from .directory_auth import (
 )
 from .models import (
     AuditEvent, Command, CommandStatus, CommandType, Device, DeviceStatus, DirectoryAuthConfig,
-    EventType, PairingRequest, PairingStatus, UpdatePackage, User, UserRole, DeviceGroup,
+    EventType, PairingRequest, PairingStatus, SecurityPinConfig, UpdatePackage, User, UserRole, DeviceGroup,
 )
 from .schemas import (
     AuthStatus, DirectoryAuthConfigRead, DirectoryAuthConfigUpdate, DirectoryAuthTestResult, LoginCreate,
@@ -41,6 +43,7 @@ from .schemas import (
     CommandUpdate,
     CommandCreate, CommandRead, DeviceCreate, DeviceHeartbeat, DeviceRead, EventRead, HealthRead,
     PairingConfirm, PairingDiscovery, PairingRead, UpdatePackageRead, DeviceGroupCreate, DeviceGroupRead,
+    DeviceHeartbeatRead, PairingSecurityPinRead, SecurityPinRead, SecurityPinUpdate,
 )
 
 Base.metadata.create_all(bind=engine)
@@ -114,6 +117,16 @@ def ensure_directory_auth_columns() -> None:
 
 
 ensure_directory_auth_columns()
+
+
+def ensure_pairing_public_key_column() -> None:
+    columns = {column["name"] for column in inspect(engine).get_columns("pairing_requests")}
+    if "device_public_key" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE pairing_requests ADD COLUMN device_public_key TEXT"))
+
+
+ensure_pairing_public_key_column()
 
 DEVICE_OFFLINE_AFTER = timedelta(seconds=30)
 
@@ -333,6 +346,49 @@ def decrypt_directory_password(config: DirectoryAuthConfig) -> str:
         raise RuntimeError("Heslo LDAP nelze dešifrovat; ověřte nastavení AUTH_SECRET.") from error
 
 
+def security_pin_encryption_key() -> bytes:
+    key_material = hashlib.sha256(
+        f"orbit-security-pin:{settings.auth_secret}".encode("utf-8")
+    ).digest()
+    return base64.urlsafe_b64encode(key_material)
+
+
+def encrypt_security_pin(pin: str) -> str:
+    return Fernet(security_pin_encryption_key()).encrypt(pin.encode("utf-8")).decode("ascii")
+
+
+def decrypt_security_pin(config: SecurityPinConfig) -> str:
+    try:
+        return Fernet(security_pin_encryption_key()).decrypt(
+            config.pin_encrypted.encode("ascii")
+        ).decode("utf-8")
+    except InvalidToken as error:
+        raise RuntimeError("Bezpečnostní PIN nelze dešifrovat; ověřte nastavení AUTH_SECRET.") from error
+
+
+def load_device_public_key(encoded_key: str) -> rsa.RSAPublicKey:
+    try:
+        key_bytes = base64.b64decode(encoded_key, validate=True)
+        public_key = serialization.load_der_public_key(key_bytes)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail="Veřejný klíč headsetu není platný.") from error
+    if not isinstance(public_key, rsa.RSAPublicKey) or public_key.key_size < 2048:
+        raise HTTPException(status_code=400, detail="Headset musí poslat RSA veřejný klíč o délce alespoň 2048 bitů.")
+    return public_key
+
+
+def encrypt_pin_for_device(pin: str, encoded_key: str) -> str:
+    encrypted_pin = load_device_public_key(encoded_key).encrypt(
+        pin.encode("utf-8"),
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=None,
+        ),
+    )
+    return base64.b64encode(encrypted_pin).decode("ascii")
+
+
 def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthConfigRead:
     if config is None:
         return DirectoryAuthConfigRead(
@@ -419,7 +475,7 @@ async def require_authentication(request: Request, call_next):
     public_pairing_status = (
         request.method == "GET"
         and path.startswith("/api/pairing/")
-        and path.count("/") == 3
+        and (path.count("/") == 3 or path.endswith("/security-pin") and path.count("/") == 4)
     )
     path_parts = path.strip("/").split("/")
     public_agent_command = (
@@ -586,6 +642,29 @@ def test_directory_auth_config(
     except DirectoryUnavailable as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     return DirectoryAuthTestResult(success=True, message="Spojení, TLS a bind účtu LDAP jsou v pořádku.")
+
+
+@app.get("/api/security-pin", response_model=SecurityPinRead, tags=["security"])
+def get_security_pin(request: Request, db: Session = Depends(get_db)) -> SecurityPinRead:
+    admin_user(request)
+    return SecurityPinRead(configured=db.get(SecurityPinConfig, "default") is not None)
+
+
+@app.put("/api/security-pin", response_model=SecurityPinRead, tags=["security"])
+def update_security_pin(
+    data: SecurityPinUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SecurityPinRead:
+    admin_user(request)
+    config = db.get(SecurityPinConfig, "default")
+    if config is None:
+        config = SecurityPinConfig(id="default", pin_encrypted=encrypt_security_pin(data.pin))
+        db.add(config)
+    else:
+        config.pin_encrypted = encrypt_security_pin(data.pin)
+    db.commit()
+    return SecurityPinRead(configured=True)
 
 
 @app.post("/api/auth/setup", response_model=UserRead, status_code=status.HTTP_201_CREATED, tags=["auth"])
@@ -910,6 +989,8 @@ def list_pairing_requests(db: Session = Depends(get_db)) -> list[PairingRequest]
 def discover_device(data: PairingDiscovery, db: Session = Depends(get_db)) -> PairingRequest:
     if data.pin is None and data.pin_digest is None:
         raise HTTPException(status_code=400, detail="Discovery musí obsahovat PIN důkaz.")
+    if data.device_public_key is not None:
+        load_device_public_key(data.device_public_key)
     digest = data.pin_digest or pin_digest(data.nonce, data.pin or "")
     pairing = PairingRequest(
         name=data.name,
@@ -917,6 +998,7 @@ def discover_device(data: PairingDiscovery, db: Session = Depends(get_db)) -> Pa
         model=data.model,
         nonce=data.nonce,
         pin_digest=digest,
+        device_public_key=data.device_public_key,
         expires_at=utc_now() + timedelta(minutes=5),
     )
     db.add(pairing)
@@ -924,6 +1006,29 @@ def discover_device(data: PairingDiscovery, db: Session = Depends(get_db)) -> Pa
     db.commit()
     db.refresh(pairing)
     return pairing
+
+
+@app.get(
+    "/api/pairing/{pairing_id}/security-pin",
+    response_model=PairingSecurityPinRead,
+    tags=["pairing"],
+)
+def get_pairing_security_pin(pairing_id: str, db: Session = Depends(get_db)) -> PairingSecurityPinRead:
+    pairing = db.get(PairingRequest, pairing_id)
+    if pairing is None:
+        raise HTTPException(status_code=404, detail="Pairing žádost nebyla nalezena.")
+    if pairing.status != PairingStatus.confirmed:
+        raise HTTPException(status_code=409, detail="Bezpečnostní PIN lze stáhnout až po potvrzení párování.")
+    if pairing.device_id is None or db.get(Device, pairing.device_id) is None:
+        raise HTTPException(status_code=409, detail="Headset již není registrovaný.")
+    if not pairing.device_public_key:
+        raise HTTPException(status_code=409, detail="Párovací žádost neobsahuje šifrovací klíč headsetu.")
+    config = db.get(SecurityPinConfig, "default")
+    if config is None:
+        raise HTTPException(status_code=409, detail="Administrátor ještě nenastavil bezpečnostní PIN.")
+    return PairingSecurityPinRead(
+        encrypted_pin=encrypt_pin_for_device(decrypt_security_pin(config), pairing.device_public_key)
+    )
 
 
 @app.get("/api/pairing/{pairing_id}", response_model=PairingRead, tags=["pairing"])
@@ -952,16 +1057,28 @@ def confirm_pairing(pairing_id: str, data: PairingConfirm, request: Request, db:
         raise HTTPException(status_code=410, detail="Pairing žádost vypršela.")
     if pin_digest(pairing.nonce, data.pin) != pairing.pin_digest:
         raise HTTPException(status_code=400, detail="PIN není správný.")
+    if db.get(SecurityPinConfig, "default") is None:
+        raise HTTPException(status_code=409, detail="Před párováním nastavte bezpečnostní PIN v administraci.")
+    if not pairing.device_public_key:
+        raise HTTPException(status_code=409, detail="Párovací žádost neobsahuje šifrovací klíč headsetu.")
     existing = db.scalar(select(Device).where(Device.serial_number == pairing.serial_number))
-    if existing is not None:
-        raise HTTPException(status_code=409, detail="Zařízení s tímto sériovým číslem již existuje.")
-    device = Device(name=pairing.name, serial_number=pairing.serial_number, model=pairing.model)
+    if existing is None:
+        device = Device(name=pairing.name, serial_number=pairing.serial_number, model=pairing.model)
+        db.add(device)
+    else:
+        device = existing
+        device.name = pairing.name
+        device.model = pairing.model
     pairing.status = PairingStatus.confirmed
     pairing.confirmed_at = utc_now()
-    db.add(device)
     db.flush()
     pairing.device_id = device.id
-    db.add(AuditEvent(device=device, type=EventType.pairing_confirmed, message=f"Zařízení {device.name} bylo spárováno."))
+    pairing_message = (
+        f"Zabezpečené párování zařízení {device.name} bylo obnoveno."
+        if existing is not None
+        else f"Zařízení {device.name} bylo spárováno."
+    )
+    db.add(AuditEvent(device=device, type=EventType.pairing_confirmed, message=pairing_message))
     db.commit()
     db.refresh(device)
     return device
@@ -997,12 +1114,12 @@ def create_device(data: DeviceCreate, request: Request, db: Session = Depends(ge
     return device
 
 
-@app.post("/api/devices/heartbeat", response_model=DeviceRead, tags=["devices"])
+@app.post("/api/devices/heartbeat", response_model=DeviceHeartbeatRead, tags=["devices"])
 def heartbeat(
     data: DeviceHeartbeat,
     request: Request,
     db: Session = Depends(get_db),
-) -> Device:
+) -> DeviceHeartbeatRead:
     device = db.scalar(select(Device).where(Device.serial_number == data.serial_number))
     if device is None:
         raise HTTPException(status_code=404, detail="Zařízení nebylo nalezeno.")
@@ -1018,6 +1135,22 @@ def heartbeat(
     device.current_app = data.current_app
     device.current_app_package = data.current_app_package
     device.installed_apps = [installed_app.model_dump() for installed_app in data.installed_apps]
+    encrypted_security_pin = None
+    security_pin_config = db.get(SecurityPinConfig, "default")
+    trusted_pairing = db.scalar(
+        select(PairingRequest)
+        .where(
+            PairingRequest.device_id == device.id,
+            PairingRequest.status == PairingStatus.confirmed,
+            PairingRequest.device_public_key.is_not(None),
+        )
+        .order_by(desc(PairingRequest.confirmed_at))
+    )
+    if security_pin_config is not None and trusted_pairing is not None:
+        encrypted_security_pin = encrypt_pin_for_device(
+            decrypt_security_pin(security_pin_config),
+            trusted_pairing.device_public_key,
+        )
     if request.client is not None:
         device.ip_address = request.client.host
     pending_restart = db.scalar(
@@ -1068,7 +1201,9 @@ def heartbeat(
     db.add(AuditEvent(device=device, type=EventType.heartbeat, message=f"Heartbeat zařízení {device.name}."))
     db.commit()
     db.refresh(device)
-    return device
+    return DeviceHeartbeatRead.model_validate(device).model_copy(
+        update={"security_pin_ciphertext": encrypted_security_pin}
+    )
 
 
 @app.delete("/api/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["devices"])

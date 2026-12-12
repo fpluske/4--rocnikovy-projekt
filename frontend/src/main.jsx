@@ -467,11 +467,12 @@ function Dashboard({ user, onLogout }) {
         <button className={`nav-link ${activeView === "devices" ? "active" : ""}`} aria-current={activeView === "devices" ? "page" : undefined} onClick={() => setActiveView("devices")}>Zařízení</button>
         <button className={`nav-link ${activeView === "groups" ? "active" : ""}`} aria-current={activeView === "groups" ? "page" : undefined} onClick={() => setActiveView("groups")}>Skupiny</button>
         {user.role === "admin" && <div className="management-menu" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setManagementMenuOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape") { setManagementMenuOpen(false); event.currentTarget.querySelector(".management-trigger")?.focus(); } }}>
-          <button className={`nav-link management-trigger ${activeView === "device-management" || activeView === "users" || activeView === "ldap-settings" ? "active" : ""}`} aria-expanded={managementMenuOpen} aria-haspopup="menu" onClick={() => setManagementMenuOpen((current) => !current)}>Správa <span className="menu-caret" aria-hidden="true">⌄</span></button>
+          <button className={`nav-link management-trigger ${activeView === "device-management" || activeView === "users" || activeView === "ldap-settings" || activeView === "security-pin" ? "active" : ""}`} aria-expanded={managementMenuOpen} aria-haspopup="menu" onClick={() => setManagementMenuOpen((current) => !current)}>Správa <span className="menu-caret" aria-hidden="true">⌄</span></button>
           {managementMenuOpen && <div className="management-dropdown" role="menu">
             <button className="management-menu-item" role="menuitem" aria-current={activeView === "device-management" ? "page" : undefined} onClick={() => { setActiveView("device-management"); setManagementMenuOpen(false); }}>Správa zařízení</button>
             <button className="management-menu-item" role="menuitem" aria-current={activeView === "users" ? "page" : undefined} onClick={() => { setActiveView("users"); setManagementMenuOpen(false); }}>Správa uživatelů</button>
             <button className="management-menu-item" role="menuitem" aria-current={activeView === "ldap-settings" ? "page" : undefined} onClick={() => { setActiveView("ldap-settings"); setManagementMenuOpen(false); }}>Nastavení LDAP</button>
+            <button className="management-menu-item" role="menuitem" aria-current={activeView === "security-pin" ? "page" : undefined} onClick={() => { setActiveView("security-pin"); setManagementMenuOpen(false); }}>Bezpečnostní PIN</button>
           </div>}
         </div>}
       </nav>
@@ -479,8 +480,8 @@ function Dashboard({ user, onLogout }) {
     </header>
     {message && <ToastNotification key={message.id} message={message} onDismiss={dismissMessage} />}
     {passwordOpen && <section className="card password-card"><div className="section-heading"><h2>Změnit heslo</h2><button className="close-button" onClick={() => setPasswordOpen(false)} aria-label="Zavřít">×</button></div><form className="password-form" onSubmit={changePassword}><label>Současné heslo<input required type="password" value={passwordForm.current_password} onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })} /></label><label>Nové heslo<input required minLength="12" type="password" value={passwordForm.new_password} onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })} placeholder="min. 12 znaků" /></label><button className="primary">Uložit nové heslo</button></form></section>}
-    {["users", "ldap-settings"].includes(activeView) ? <UserManagement section={activeView} setMessage={setMessage} /> : <>
-    {activeView === "device-management" && user.role === "admin" && pairingOpen && <section className="card pairing-form-card"><div className="section-heading"><div><p className="eyebrow">NOVÉ ZAŘÍZENÍ</p><h2>Spustit párování</h2></div><button className="close-button" onClick={() => setPairingOpen(false)} aria-label="Zavřít">×</button></div><p className="muted">V prototypu zde simulujete discovery packet z aplikace headsetu.</p><form className="pairing-form" onSubmit={discoverDevice}><label>Název headsetu<input required autoFocus value={pairingForm.name} onChange={(e) => setPairingForm({ ...pairingForm, name: e.target.value })} placeholder="Např. Quest učebna 1" /></label><label>Sériové číslo<input required value={pairingForm.serial_number} onChange={(e) => setPairingForm({ ...pairingForm, serial_number: e.target.value })} /></label><label>PIN z headsetu<input required inputMode="numeric" pattern="[0-9]{4}" maxLength="4" value={pairingForm.pin} onChange={(e) => setPairingForm({ ...pairingForm, pin: e.target.value.replace(/\D/g, "") })} placeholder="4 číslice" /></label><div className="form-actions"><button type="button" onClick={() => setPairingOpen(false)}>Zrušit</button><button className="primary">Odeslat discovery</button></div></form></section>}
+    {activeView === "security-pin" ? <SecurityPinManagement setMessage={setMessage} /> : ["users", "ldap-settings"].includes(activeView) ? <UserManagement section={activeView} setMessage={setMessage} /> : <>
+    {activeView === "device-management" && user.role === "admin" && pairingOpen && <section className="card pairing-form-card"><div className="section-heading"><div><p className="eyebrow">NOVÉ ZAŘÍZENÍ</p><h2>Spustit párování</h2></div><button className="close-button" onClick={() => setPairingOpen(false)} aria-label="Zavřít">×</button></div><p className="muted">Tato simulace discovery neobsahuje šifrovací klíč headsetu a nelze ji bezpečně potvrdit. Skutečné párování spusťte přímo v aplikaci na headsetu.</p><form className="pairing-form" onSubmit={discoverDevice}><label>Název headsetu<input required autoFocus value={pairingForm.name} onChange={(e) => setPairingForm({ ...pairingForm, name: e.target.value })} placeholder="Např. Quest učebna 1" /></label><label>Sériové číslo<input required value={pairingForm.serial_number} onChange={(e) => setPairingForm({ ...pairingForm, serial_number: e.target.value })} /></label><label>PIN z headsetu<input required inputMode="numeric" pattern="[0-9]{4}" maxLength="4" value={pairingForm.pin} onChange={(e) => setPairingForm({ ...pairingForm, pin: e.target.value.replace(/\D/g, "") })} placeholder="4 číslice" /></label><div className="form-actions"><button type="button" onClick={() => setPairingOpen(false)}>Zrušit</button><button className="primary">Odeslat discovery</button></div></form></section>}
     {activeView === "device-management" && user.role === "admin" && <section className="card pairing-card"><div className="section-heading"><div><p className="eyebrow">SPRÁVA ZAŘÍZENÍ</p><h2>Čekající párování</h2><span>{pairings.length} čeká na potvrzení</span></div><button className="primary" onClick={() => setPairingOpen(true)}>{pairingOpen ? "Přidat další zařízení" : "Přidat zařízení"}</button></div>{pairings.length === 0 ? <div className="empty"><p>Nemáte žádné čekající požadavky na párování.</p></div> : pairings.map((pairing) => <article className="device" key={pairing.id}><div><h3>{pairing.name}</h3><p className="muted">{pairing.model} · {pairing.serial_number}</p><span className="status unknown">čeká na potvrzení</span></div><div className="pairing-actions"><button className="primary" onClick={() => confirmPairing(pairing)}>Potvrdit PINem</button><button className="danger" onClick={() => rejectPairing(pairing)}>Odmítnout</button></div></article>)}</section>}
     {activeView === "device-management" && user.role === "admin" && <section className="card device-management-card"><div className="section-heading"><div><p className="eyebrow">PŘIPOJENÉ HEADSETY</p><h2>Správa zařízení</h2></div><span>{devices.length} zařízení</span></div>{devices.length === 0 ? <div className="empty"><p>Zatím není připojené žádné zařízení.</p><button className="primary" onClick={() => setPairingOpen(true)}>Přidat první zařízení</button></div> : <div className="device-management-list">{devices.map((device) => <article className="device-management-row" key={device.id}><div className="device-management-info"><strong>{device.name}</strong><span>{device.model} · {device.serial_number}</span></div><span className={`status ${device.status}`}>{statusLabels[device.status] || device.status}</span><button className="danger" onClick={() => removeDevice(device)}>Odstranit</button></article>)}</div>}</section>}
     {activeView === "groups" && groupModalOpen && user.role === "admin" && <section className="card pairing-form-card">
@@ -694,6 +695,48 @@ function UserManagement({ section, setMessage }) {
       <div className="directory-actions"><button type="button" className="secondary" onClick={testDirectoryConfig} disabled={testingDirectory}>{testingDirectory ? "Testuji…" : "Otestovat uložené nastavení"}</button><button className="primary" disabled={testingDirectory}>Uložit nastavení LDAP</button></div>
     </form></section>
   </div>;
+}
+
+function SecurityPinManagement({ setMessage }) {
+  const [configured, setConfigured] = useState(false);
+  const [pin, setPin] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+
+  useEffect(() => {
+    request("/api/security-pin")
+      .then((result) => setConfigured(result.configured))
+      .catch((error) => setMessage(error.message, "error"));
+  }, []);
+
+  const savePin = async (event) => {
+    event.preventDefault();
+    if (pin !== confirmation) {
+      setMessage("Zadané PINy se neshodují.", "error");
+      return;
+    }
+    try {
+      await request("/api/security-pin", {
+        method: "PUT",
+        body: JSON.stringify({ pin }),
+      });
+      setPin("");
+      setConfirmation("");
+      setConfigured(true);
+      setMessage("Bezpečnostní PIN byl uložen. Headsety ho převezmou při nejbližším spojení.");
+    } catch (error) {
+      setMessage(error.message, "error");
+    }
+  };
+
+  return <section className="card users-card">
+    <div className="section-heading"><div><p className="eyebrow">ZABEZPEČENÍ HEADSETŮ</p><h2>Bezpečnostní PIN</h2></div><span>{configured ? "nastaven" : "nenastaven"}</span></div>
+    <p className="muted">PIN bude vyžadován při resetu připojení headsetu. Ukládá se šifrovaně a headset jej dostává zašifrovaný vlastním klíčem. Změna se na připojených headsetech projeví při nejbližším heartbeatu.</p>
+    <form className="user-form" onSubmit={savePin}>
+      <label>{configured ? "Nový bezpečnostní PIN" : "Bezpečnostní PIN"}<input required type="password" inputMode="numeric" pattern="[0-9]{6}" minLength="6" maxLength="6" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 číslic" /></label>
+      <label>Potvrdit PIN<input required type="password" inputMode="numeric" pattern="[0-9]{6}" minLength="6" maxLength="6" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Zadejte PIN znovu" /></label>
+      <button className="primary">{configured ? "Změnit PIN" : "Nastavit PIN"}</button>
+    </form>
+  </section>;
 }
 
 function FullscreenIcon({ isFullscreen }) {

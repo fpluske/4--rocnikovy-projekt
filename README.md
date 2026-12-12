@@ -66,6 +66,8 @@ migracemi.
   a pozdějších heartbeatů.
 - **`pairing_requests`** – krátkodobé discovery žádosti s nonce, hashí PINu,
   expirací a stavem (`pending`, `confirmed`, `expired`, `rejected`).
+- **`security_pin_config`** – administrátorský bezpečnostní PIN uložený
+  šifrovaně pomocí `AUTH_SECRET`.
 
 Příkaz **Spustit** u uživatelské aplikace odešle její package name agentovi,
 který ji otevře pomocí launcher intentu. Příkazy **Uzamknout** a **Odemknout** používají Android Lock Task (kiosk) režim.
@@ -90,6 +92,7 @@ nebo později přes autentizovaný Quest agent.
 - `GET /api/health`
 - `GET /api/auth/status`
 - `GET /api/auth/directory` / `PUT /api/auth/directory` – konfigurace AD/LDAP pro admina
+- `GET /api/security-pin` / `PUT /api/security-pin` – stav a nastavení bezpečnostního PINu pro admina
 - `POST /api/auth/setup` – pouze do vytvoření prvního admina
 - `POST /api/auth/login`
 - `POST /api/auth/logout`
@@ -105,6 +108,7 @@ nebo později přes autentizovaný Quest agent.
 - `GET /api/pairing`
 - `POST /api/pairing/discover`
 - `GET /api/pairing/{pairing_id}`
+- `GET /api/pairing/{pairing_id}/security-pin` – šifrovaný PIN pro klíč headsetu po potvrzení párování
 - `POST /api/pairing/{pairing_id}/confirm`
 - `POST /api/pairing/{pairing_id}/reject`
 - `WS /api/webrtc/{device_id}` – WebRTC signalizační relay pro živý obraz
@@ -140,15 +144,29 @@ adresářovým účtem.
 
 Pro produkci nastavte `AUTH_SECRET` v prostředí Docker Compose na dlouhou
 náhodnou hodnotu, která zůstane stabilní (změna zneplatní relace a znemožní
-dešifrovat uložené LDAP heslo), a při HTTPS zapněte
+dešifrovat uložené LDAP heslo i bezpečnostní PIN), a při HTTPS zapněte
 `AUTH_COOKIE_SECURE=true`.
 
 Skutečné doručování příkazů agentovi a PostgreSQL jsou navazující kroky.
 Připojení k PostgreSQL lze připravit nastavením `DATABASE_URL`;
 výchozí hodnota je `sqlite:///./data/orbit.db`.
 
+Administrátor nastavuje v nabídce **Správa → Bezpečnostní PIN** šestimístný
+PIN, který je jiný než dočasný čtyřmístný PIN pro potvrzení párování. Server ho
+ukládá šifrovaně. Headset při párování předá veřejný RSA klíč; po schválení
+stáhne PIN zašifrovaný tímto klíčem, dešifruje ho v Android Keystore a uloží
+znovu šifrovaně pomocí AES-GCM. Při heartbeatu se zašifrovaně doručí i nová
+hodnota po změně v administraci. V nabídce **Reset** headset vyžádá PIN před
+smazáním připojení; po pěti chybných pokusech reset na 15 minut zablokuje.
+Párování vyžaduje HTTPS; na nezabezpečené HTTP URL agent PIN nestáhne ani
+neodešle veřejný šifrovací klíč.
+Headset spárovaný starší verzí agenta může použít tlačítko **Aktivovat
+bezpečnostní PIN** (nebo **Obnovit zabezpečené párování**). Agent zobrazí nový
+dočasný PIN a admin párování znovu potvrdí; stávající záznam zařízení se zachová.
+
 Při prvním spuštění si aplikace zapamatuje URL backendu a ID párovací žádosti.
-Po potvrzení PINu ve webu uloží stav jako spárovaný. Při dalších spuštěních se
+Po potvrzení dočasného PINu ve webu stáhne šifrovaný bezpečnostní PIN a uloží
+stav jako spárovaný. Při dalších spuštěních se
 automaticky připojí k uloženému backendu bez nového párování. Spárovaný Quest
 agent posílá heartbeat každých deset sekund a přímo v aplikaci zobrazuje, zda
 server odpověděl. Heartbeat obsahuje také seznam všech aplikací nainstalovaných
@@ -184,14 +202,20 @@ vrátí na `online`.
 
 ## Párovací flow
 
-1. Quest aplikace později vyšle discovery zprávu s názvem, sériovým číslem,
-   nonce a důkazem čtyřmístného PINu.
+1. Quest aplikace vyšle discovery zprávu s názvem, sériovým číslem, nonce,
+   důkazem čtyřmístného PINu a veřejným RSA klíčem vytvořeným v Android Keystore.
 2. Backend vytvoří žádost s expirací pět minut; žádost se zobrazí v dashboardu.
 3. Administrátor přepíše PIN z obrazovky headsetu do dashboardu.
-4. Backend ověří PIN přes nonce, vytvoří zařízení a označí žádost jako potvrzenou.
+4. Backend ověří PIN přes nonce, vytvoří zařízení nebo obnoví jeho šifrovací klíč
+   a označí žádost jako potvrzenou.
+5. Headset stáhne bezpečnostní PIN zašifrovaný svým veřejným klíčem.
 
 V aktuálním prototypu je discovery dostupné přes `POST /api/pairing/discover`;
 UDP broadcast/multicast transport bude napojen později na stejný endpoint.
+Před prvním potvrzením párování musí admin nastavit bezpečnostní PIN. Veřejný
+klíč headsetu a zašifrovaný PIN chrání přenos PINu; pro ochranu samotného
+párovacího spojení a veřejného klíče před útokem typu man-in-the-middle
+nasazujte API výhradně za HTTPS reverse proxy.
 
 ## Živý obraz headsetu
 

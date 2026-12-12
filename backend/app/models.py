@@ -83,6 +83,13 @@ class DirectoryAuthConfig(Base):
     admin_group_dn: Mapped[str] = mapped_column(String(500), nullable=False, default="")
 
 
+class SecurityPinConfig(Base):
+    __tablename__ = "security_pin_config"
+
+    id: Mapped[str] = mapped_column(String(20), primary_key=True, default="default")
+    pin_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 device_group_members = Table(
     "device_group_members",
     Base.metadata,
@@ -146,6 +153,7 @@ class PairingRequest(Base):
     model: Mapped[str] = mapped_column(String(80), nullable=False, default="Meta Quest 2")
     nonce: Mapped[str] = mapped_column(String(128), nullable=False)
     pin_digest: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_public_key: Mapped[str | None] = mapped_column(Text)
     status: Mapped[PairingStatus] = mapped_column(String(20), nullable=False, default=PairingStatus.pending)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

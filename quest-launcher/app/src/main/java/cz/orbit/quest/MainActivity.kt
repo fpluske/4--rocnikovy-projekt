@@ -2,6 +2,7 @@ package cz.orbit.quest
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -16,6 +17,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -32,6 +35,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
+import java.security.GeneralSecurityException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONException
@@ -225,13 +230,15 @@ class MainActivity : Activity() {
         root.addView(pairingPinText)
 
         pairButton = Button(this).apply {
-            text = if (isPaired()) "Headset je spárovaný" else "Spárovat headset"
-            setOnClickListener { sendDiscovery() }
+            text = if (isPaired()) "Obnovit zabezpečené párování" else "Spárovat headset"
+            setOnClickListener {
+                if (isPaired()) startSecurityPinEnrollment() else sendDiscovery()
+            }
         }
         root.addView(pairButton)
         resetButton = Button(this).apply {
             text = "Reset"
-            setOnClickListener { resetPairing() }
+            setOnClickListener { promptResetPairing() }
         }
         root.addView(resetButton)
 
@@ -311,6 +318,10 @@ class MainActivity : Activity() {
             }
         }
         if (isPaired() && signalingSocket == null) loadIceServersAndConnect()
+        if (pendingPairingId() != null) {
+            pairingHandler.removeCallbacks(pairingPollTask)
+            pairingHandler.post(pairingPollTask)
+        }
         scheduleAutoClose()
     }
 
@@ -687,12 +698,16 @@ class MainActivity : Activity() {
         runOnUiThread { status.text = "Stav: $message" }
     }
 
-    private fun sendDiscovery() {
-        if (isPaired()) return
+    private fun sendDiscovery(reenroll: Boolean = false) {
+        if (isPaired() && !reenroll) return
         val baseUrl = backendUrl.text.toString().trim().trimEnd('/')
         val name = deviceName.text.toString().trim()
         if (baseUrl.isBlank() || name.isBlank()) {
             status.text = "Vyplňte URL backendu a název headsetu."
+            return
+        }
+        if (!baseUrl.startsWith("https://", ignoreCase = true)) {
+            status.text = "Pro bezpečné párování a stažení PINu použijte HTTPS."
             return
         }
         preferences.edit()
@@ -708,9 +723,11 @@ class MainActivity : Activity() {
                 connection.requestMethod = "POST"
                 connection.connectTimeout = 5000
                 connection.readTimeout = 5000
+                connection.instanceFollowRedirects = false
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                val payload = """{"name":${json(name)},"serial_number":${json(serialNumber)},"model":"Meta Quest 2","nonce":"$nonce","pin":"$pairingPin"}"""
+                val publicKey = SecurityPinCrypto.publicKey()
+                val payload = """{"name":${json(name)},"serial_number":${json(serialNumber)},"model":"Meta Quest 2","nonce":"$nonce","pin":"$pairingPin","device_public_key":"$publicKey"}"""
                 connection.outputStream.use { it.write(payload.toByteArray()) }
                 val code = connection.responseCode
                 val responseBody = if (code in 200..299) {
@@ -747,8 +764,27 @@ class MainActivity : Activity() {
                     updatePairingControls()
                     Log.w("OrbitQuest", "URL backendu pro discovery není platná.", error)
                 }
+            } catch (error: GeneralSecurityException) {
+                runOnUiThread {
+                    status.text = "Stav: zabezpečený klíč headsetu se nepodařilo vytvořit."
+                    updatePairingControls()
+                    Log.e("OrbitQuest", "Klíč headsetu pro šifrování PINu se nepodařilo vytvořit.", error)
+                }
             }
         }
+    }
+
+    private fun startSecurityPinEnrollment() {
+        if (pendingPairingId() != null) return
+        pairingPin = (1000..9999).random().toString()
+        nonce = UUID.randomUUID().toString().replace("-", "") +
+            UUID.randomUUID().toString().replace("-", "")
+        preferences.edit()
+            .putString(PAIRING_PIN, pairingPin)
+            .putString(PAIRING_NONCE, nonce)
+            .apply()
+        status.text = "Stav: připravuji zabezpečené párování..."
+        sendDiscovery(reenroll = true)
     }
 
     private val pairingPollTask = object : Runnable {
@@ -769,13 +805,17 @@ class MainActivity : Activity() {
                     requestMethod = "GET"
                     connectTimeout = 5000
                     readTimeout = 5000
+                    instanceFollowRedirects = false
                 }
                 val code = connection.responseCode
                 if (code !in 200..299) throw IOException("Backend vrátil HTTP $code.")
                 val pairing = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
                 connection.disconnect()
                 when (pairing.getString("status")) {
-                    "confirmed" -> markPaired(baseUrl, pairing.optString("device_id"))
+                    "confirmed" -> {
+                        downloadAndStoreSecurityPin(baseUrl, pairingId)
+                        markPaired(baseUrl, pairing.optString("device_id"))
+                    }
                     "expired", "rejected" -> clearPendingPairing("Párování vypršelo nebo bylo odmítnuto.")
                 }
             } catch (error: IOException) {
@@ -784,10 +824,33 @@ class MainActivity : Activity() {
                 Log.w("OrbitQuest", "Neplatná odpověď kontroly párování.", error)
             } catch (error: URISyntaxException) {
                 Log.w("OrbitQuest", "URL backendu pro kontrolu párování není platná.", error)
+            } catch (error: GeneralSecurityException) {
+                Log.e("OrbitQuest", "Bezpečnostní PIN se nepodařilo dešifrovat.", error)
+                runOnUiThread { status.text = "Stav: bezpečnostní PIN se nepodařilo dešifrovat." }
+            } catch (error: IllegalStateException) {
+                Log.e("OrbitQuest", "Bezpečnostní PIN nelze bezpečně uložit.", error)
+                runOnUiThread { status.text = "Stav: ${error.message}" }
+            } catch (error: IllegalArgumentException) {
+                Log.e("OrbitQuest", "Odpověď s bezpečnostním PINem není platná.", error)
+                runOnUiThread { status.text = "Stav: odpověď s bezpečnostním PINem není platná." }
             } finally {
                 pairingPollInFlight.set(false)
             }
         }
+    }
+
+    private fun downloadAndStoreSecurityPin(baseUrl: String, pairingId: String) {
+        val connection = (URI("$baseUrl/api/pairing/$pairingId/security-pin").toURL()
+            .openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 5000
+            instanceFollowRedirects = false
+        }
+        val code = connection.responseCode
+        if (code !in 200..299) throw IOException("Stažení bezpečnostního PINu selhalo (HTTP $code).")
+        val response = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        connection.disconnect()
+        SecurityPinCrypto.storeEncryptedPin(this, response.getString("encrypted_pin"))
     }
 
     private fun markPaired(baseUrl: String, deviceId: String) {
@@ -821,6 +884,62 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun promptResetPairing() {
+        val remainingLockoutMs = SecurityPinCrypto.lockoutRemainingMs(this)
+        if (remainingLockoutMs > 0) {
+            status.text = "Stav: další pokus bude možný za ${remainingLockoutMs / 60_000 + 1} min."
+            return
+        }
+
+        val pinInput = EditText(this).apply {
+            hint = "6 číslic"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(6))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Reset připojení")
+            .setMessage("Zadejte bezpečnostní PIN nastavený administrátorem.")
+            .setView(pinInput)
+            .setNegativeButton("Zrušit", null)
+            .setPositiveButton("Pokračovat") { _, _ ->
+                val enteredPin = pinInput.text.toString()
+                if (!enteredPin.matches(Regex("\\d{6}"))) {
+                    status.text = "Stav: zadejte šest číslic."
+                    return@setPositiveButton
+                }
+                val configuredPin = try {
+                    SecurityPinCrypto.readPin(this)
+                } catch (error: GeneralSecurityException) {
+                    Log.e("OrbitQuest", "Uložený bezpečnostní PIN nelze přečíst.", error)
+                    status.text = "Stav: uložený bezpečnostní PIN nelze přečíst."
+                    return@setPositiveButton
+                } catch (error: IllegalStateException) {
+                    status.text = "Stav: ${error.message}"
+                    return@setPositiveButton
+                } catch (error: IllegalArgumentException) {
+                    Log.e("OrbitQuest", "Uložený bezpečnostní PIN nemá platný formát.", error)
+                    status.text = "Stav: uložený bezpečnostní PIN nemá platný formát."
+                    return@setPositiveButton
+                }
+                if (!MessageDigest.isEqual(enteredPin.toByteArray(), configuredPin.toByteArray())) {
+                    SecurityPinCrypto.recordFailedAttempt(this)
+                    status.text = if (SecurityPinCrypto.lockoutRemainingMs(this) > 0) {
+                        "Stav: PIN není správný. Další pokus bude možný za 15 minut."
+                    } else {
+                        "Stav: PIN není správný."
+                    }
+                    return@setPositiveButton
+                }
+                SecurityPinCrypto.clearFailedAttempts(this)
+                resetPairing()
+            }
+            .create()
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
+        pinInput.requestFocus()
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    }
+
     private fun resetPairing() {
         stopService(Intent(this, OrbitAgentService::class.java))
         pairingHandler.removeCallbacks(pairingPollTask)
@@ -832,6 +951,8 @@ class MainActivity : Activity() {
         preferences.edit()
             .remove(PAIRED_BACKEND_URL)
             .remove("paired_device_id")
+            .remove("security_pin_ciphertext")
+            .remove("security_pin_iv")
             .remove(PENDING_BACKEND_URL)
             .remove(PENDING_PAIRING_ID)
             .putString(PAIRING_PIN, pairingPin)
@@ -887,15 +1008,21 @@ class MainActivity : Activity() {
     private fun updatePairingControls() {
         if (!::pairButton.isInitialized) return
         val paired = isPaired()
-        backendUrl.isEnabled = !paired
-        deviceName.isEnabled = !paired
-        pairButton.isEnabled = !paired && pendingPairingId() == null
-        pairButton.visibility = if (paired) View.GONE else View.VISIBLE
-        resetButton.visibility = if (paired) View.VISIBLE else View.GONE
-        pairingPinLabel.visibility = if (paired) View.GONE else View.VISIBLE
-        pairingPinText.visibility = if (paired) View.GONE else View.VISIBLE
-        backendUrl.visibility = if (paired) View.GONE else View.VISIBLE
-        deviceName.visibility = if (paired) View.GONE else View.VISIBLE
+        val hasSecurityPin = SecurityPinCrypto.hasPin(this)
+        val enrollmentPending = pendingPairingId() != null
+        pairButton.text = when {
+            enrollmentPending -> "Čeká na potvrzení v administraci"
+            paired -> if (hasSecurityPin) "Obnovit zabezpečené párování" else "Aktivovat bezpečnostní PIN"
+            else -> "Spárovat headset"
+        }
+        pairButton.isEnabled = !enrollmentPending
+        resetButton.visibility = if (paired && hasSecurityPin && !enrollmentPending) View.VISIBLE else View.GONE
+        pairingPinLabel.visibility = if (!paired || enrollmentPending) View.VISIBLE else View.GONE
+        pairingPinText.visibility = if (!paired || enrollmentPending) View.VISIBLE else View.GONE
+        backendUrl.isEnabled = !paired || !hasSecurityPin
+        deviceName.isEnabled = !paired || !hasSecurityPin
+        backendUrl.visibility = if (!paired || !hasSecurityPin) View.VISIBLE else View.GONE
+        deviceName.visibility = if (!paired || !hasSecurityPin) View.VISIBLE else View.GONE
     }
 
     private fun setKioskMode(locked: Boolean) {

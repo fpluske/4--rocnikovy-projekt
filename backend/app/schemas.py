@@ -71,6 +71,14 @@ class DirectoryAuthTestResult(BaseModel):
     message: str
 
 
+class SecurityPinUpdate(BaseModel):
+    pin: str = Field(pattern=r"^\d{6}$")
+
+
+class SecurityPinRead(BaseModel):
+    configured: bool
+
+
 class AuthStatus(BaseModel):
     setup_required: bool
     user: UserRead | None = None
@@ -123,6 +131,10 @@ class DeviceHeartbeat(BaseModel):
     current_app: str | None = Field(default=None, max_length=200)
     current_app_package: str | None = Field(default=None, max_length=300)
     installed_apps: list[InstalledApp] = Field(default_factory=list)
+
+
+class DeviceHeartbeatRead(DeviceRead):
+    security_pin_ciphertext: str | None = None
 
 
 class UpdatePackageRead(BaseModel):
@@ -183,6 +195,7 @@ class PairingDiscovery(BaseModel):
     nonce: str = Field(min_length=16, max_length=128)
     pin: str | None = Field(default=None, pattern=r"^\d{4}$")
     pin_digest: str | None = Field(default=None, min_length=64, max_length=128)
+    device_public_key: str | None = Field(default=None, max_length=2048)
 
 
 class PairingRead(BaseModel):
@@ -200,6 +213,10 @@ class PairingRead(BaseModel):
 
 class PairingConfirm(BaseModel):
     pin: str = Field(pattern=r"^\d{4}$")
+
+
+class PairingSecurityPinRead(BaseModel):
+    encrypted_pin: str
 
 
 class HealthRead(BaseModel):

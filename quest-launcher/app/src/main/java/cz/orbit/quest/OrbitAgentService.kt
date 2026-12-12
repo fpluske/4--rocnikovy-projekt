@@ -173,13 +173,14 @@ class OrbitAgentService : Service() {
                     requestMethod = "POST"
                     connectTimeout = 5000
                     readTimeout = 5000
+                    instanceFollowRedirects = false
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
                 }
                 connection.outputStream.use {
                     val battery = readBatteryLevels()
                     val currentApp = readCurrentApp()
-                    it.write(JSONObject()
+                    val heartbeat = JSONObject()
                         .put("serial_number", serialNumber)
                         .put("status", deviceStatus.get())
                         .put("battery_percent", battery.headset)
@@ -197,10 +198,15 @@ class OrbitAgentService : Service() {
                         .put("current_app", currentApp.label)
                         .put("current_app_package", currentApp.packageName)
                         .put("installed_apps", readInstalledApps())
-                        .toString()
-                        .toByteArray())
+                    it.write(heartbeat.toString().toByteArray())
                 }
                 if (connection.responseCode !in 200..299) throw IOException("HTTP ${connection.responseCode}")
+                val response = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                if (baseUrl.startsWith("https://", ignoreCase = true)) {
+                    response.optString("security_pin_ciphertext")
+                        .takeIf { it.isNotBlank() }
+                        ?.let { SecurityPinCrypto.storeEncryptedPin(this@OrbitAgentService, it) }
+                }
                 connection.disconnect()
             } catch (error: Exception) {
                 Log.w("OrbitQuest", "Heartbeat se nepodařilo odeslat.", error)
