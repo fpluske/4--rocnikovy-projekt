@@ -156,8 +156,9 @@ PIN, který je jiný než dočasný čtyřmístný PIN pro potvrzení párován�
 ukládá šifrovaně. Headset při párování předá veřejný RSA klíč; po schválení
 stáhne PIN zašifrovaný tímto klíčem, dešifruje ho v Android Keystore a uloží
 znovu šifrovaně pomocí AES-GCM. Při heartbeatu se zašifrovaně doručí i nová
-hodnota po změně v administraci. V nabídce **Reset** headset vyžádá PIN před
-smazáním připojení; po pěti chybných pokusech reset na 15 minut zablokuje.
+hodnota po změně v administraci. Tlačítko **Resetovat připojení** v Orbit Setup
+i tlačítko **Reset** v Orbit Agentu vyžádají PIN před smazáním připojení; po
+pěti chybných pokusech reset na 15 minut zablokují.
 Párování vyžaduje HTTPS; na nezabezpečené HTTP URL agent PIN nestáhne ani
 neodešle veřejný šifrovací klíč.
 Headset spárovaný starší verzí agenta může použít tlačítko **Aktivovat

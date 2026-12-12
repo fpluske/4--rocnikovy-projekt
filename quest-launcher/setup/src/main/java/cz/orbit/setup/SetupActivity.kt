@@ -1,20 +1,28 @@
 package cz.orbit.setup
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.concurrent.CountDownLatch
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
@@ -28,6 +36,7 @@ class SetupActivity : Activity() {
     private lateinit var pairingPin: TextView
     private lateinit var pairButton: Button
     private lateinit var resetButton: Button
+    private var resetInFlight = false
 
     private val pollTask = object : Runnable {
         override fun run() {
@@ -74,7 +83,7 @@ class SetupActivity : Activity() {
         root.addView(pairButton)
         resetButton = Button(this).apply {
             text = "Resetovat připojení"
-            setOnClickListener { resetPairing() }
+            setOnClickListener { promptResetPairing() }
         }
         root.addView(resetButton)
         status = TextView(this).apply {
@@ -117,6 +126,10 @@ class SetupActivity : Activity() {
             status.text = "Vyplňte URL backendu a název headsetu."
             return
         }
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            status.text = "Pro bezpečné párování a stažení PINu použijte HTTPS."
+            return
+        }
         val pin = (1000..9999).random().toString()
         val nonce = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "")
         preferences.edit()
@@ -132,6 +145,7 @@ class SetupActivity : Activity() {
         updateControls()
         thread {
             try {
+                val publicKey = sendAgentAction("cz.orbit.quest.action.GET_SECURITY_PUBLIC_KEY")
                 val response = request(
                     "POST",
                     "$url/api/pairing/discover",
@@ -141,6 +155,7 @@ class SetupActivity : Activity() {
                         .put("model", "Meta Quest 2")
                         .put("nonce", nonce)
                         .put("pin", pin)
+                        .put("device_public_key", publicKey)
                         .toString(),
                 )
                 preferences.edit().putString("pairing_id", JSONObject(response).getString("id")).apply()
@@ -167,15 +182,24 @@ class SetupActivity : Activity() {
             try {
                 val pairing = JSONObject(request("GET", "$url/api/pairing/$pairingId", null))
                 when (pairing.getString("status")) {
-                    "confirmed" -> markPaired(pairing.optString("device_id"))
+                    "confirmed" -> {
+                        val securePin = JSONObject(
+                            request("GET", "$url/api/pairing/$pairingId/security-pin", null),
+                        ).getString("encrypted_pin")
+                        sendAgentAction(
+                            "cz.orbit.quest.action.STORE_SECURITY_PIN",
+                            mapOf("encrypted_pin" to securePin),
+                        )
+                        markPaired(pairing.optString("device_id"))
+                    }
                     "expired", "rejected" -> runOnUiThread {
                         preferences.edit().remove("pairing_id").apply()
                         status.text = "Párování vypršelo nebo bylo odmítnuto."
                         updateControls()
                     }
                 }
-            } catch (_: Exception) {
-                runOnUiThread { status.text = "Čekám na odpověď backendu..." }
+            } catch (error: Exception) {
+                runOnUiThread { status.text = "Zabezpečené párování selhalo: ${error.message ?: "neznámá chyba"}" }
             } finally {
                 pollInFlight.set(false)
             }
@@ -200,26 +224,92 @@ class SetupActivity : Activity() {
         }
     }
 
-    private fun resetPairing() {
-        handler.removeCallbacks(pollTask)
-        val url = preferences.getString("backend_url", "") ?: ""
-        val name = preferences.getString("device_name", "Quest") ?: "Quest"
-        sendBroadcast(Intent().apply {
-            component = ComponentName("cz.orbit.quest", "cz.orbit.quest.AgentConfigurationReceiver")
-            action = "cz.orbit.quest.action.RESET"
-        })
-        preferences.edit()
-            .putBoolean("paired", false)
-            .remove("pairing_id")
-            .remove("device_id")
-            .apply()
-        status.text = "Připojení bylo resetováno."
-        pairingPin.text = "----"
-        updateControls()
-        if (url.isNotBlank()) {
-            backendUrl.setText(url)
-            deviceName.setText(name)
+    private fun promptResetPairing() {
+        if (!preferences.getBoolean("paired", false)) {
+            resetPairing(null)
+            return
         }
+        val pinInput = EditText(this).apply {
+            hint = "6 číslic"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(6))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Reset připojení")
+            .setMessage("Zadejte bezpečnostní PIN nastavený administrátorem.")
+            .setView(pinInput)
+            .setNegativeButton("Zrušit", null)
+            .setPositiveButton("Resetovat") { _, _ ->
+                resetPairing(pinInput.text.toString())
+            }
+            .create()
+        dialog.show()
+        pinInput.requestFocus()
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    }
+
+    private fun resetPairing(securityPin: String?) {
+        if (resetInFlight) return
+        resetInFlight = true
+        resetButton.isEnabled = false
+        handler.removeCallbacks(pollTask)
+        status.text = "Ověřuji bezpečnostní PIN..."
+        thread {
+            try {
+                val extras = securityPin?.let { mapOf("security_pin" to it) } ?: emptyMap()
+                sendAgentAction("cz.orbit.quest.action.RESET", extras)
+                runOnUiThread {
+                    preferences.edit()
+                        .putBoolean("paired", false)
+                        .remove("pairing_id")
+                        .remove("device_id")
+                        .apply()
+                    resetInFlight = false
+                    status.text = "Připojení bylo resetováno."
+                    pairingPin.text = "----"
+                    updateControls()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    resetInFlight = false
+                    status.text = error.message ?: "Reset připojení se nepodařil."
+                    updateControls()
+                }
+            }
+        }
+    }
+
+    private fun sendAgentAction(action: String, extras: Map<String, String> = emptyMap()): String {
+        val resultLatch = CountDownLatch(1)
+        var resultCode = Activity.RESULT_CANCELED
+        var resultData: String? = null
+        val intent = Intent().apply {
+            component = ComponentName("cz.orbit.quest", "cz.orbit.quest.AgentConfigurationReceiver")
+            this.action = action
+            extras.forEach { (key, value) -> putExtra(key, value) }
+        }
+        sendOrderedBroadcast(
+            intent,
+            null,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent?) {
+                    resultCode = this.resultCode
+                    resultData = this.resultData
+                    resultLatch.countDown()
+                }
+            },
+            Handler(Looper.getMainLooper()),
+            Activity.RESULT_CANCELED,
+            null,
+            null,
+        )
+        if (!resultLatch.await(10, TimeUnit.SECONDS)) {
+            throw IOException("Orbit Agent neodpověděl na zabezpečený požadavek.")
+        }
+        if (resultCode != Activity.RESULT_OK) {
+            throw IllegalStateException(resultData ?: "Orbit Agent požadavek odmítl.")
+        }
+        return resultData.orEmpty()
     }
 
     private fun sendAgentConfiguration(url: String, name: String, deviceId: String) {
@@ -249,7 +339,7 @@ class SetupActivity : Activity() {
         backendUrl.isEnabled = !paired && !pending
         deviceName.isEnabled = !paired && !pending
         pairButton.isEnabled = !paired && !pending
-        resetButton.isEnabled = true
+        resetButton.isEnabled = !resetInFlight
     }
 
     private fun request(method: String, url: String, body: String?): String {
@@ -257,6 +347,7 @@ class SetupActivity : Activity() {
             requestMethod = method
             connectTimeout = 5_000
             readTimeout = 5_000
+            instanceFollowRedirects = false
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
