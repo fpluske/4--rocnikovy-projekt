@@ -1093,7 +1093,9 @@ def list_commands(
 
 
 @app.post("/api/devices/{device_id}/commands", response_model=CommandRead, status_code=status.HTTP_201_CREATED, tags=["commands"])
-def create_command(device_id: str, data: CommandCreate, db: Session = Depends(get_db)) -> Command:
+def create_command(device_id: str, data: CommandCreate, request: Request, db: Session = Depends(get_db)) -> Command:
+    if data.type == CommandType.update:
+        admin_user(request)
     device = db.get(Device, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="Zařízení nebylo nalezeno.")

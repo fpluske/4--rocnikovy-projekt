@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./theme.css";
@@ -58,6 +58,35 @@ function BatteryIndicator({ label, percent, isCharging }) {
   </div>;
 }
 
+function ToastNotification({ message, onDismiss }) {
+  const [secondsLeft, setSecondsLeft] = useState(10);
+  const labels = { success: "Hotovo", info: "Informace", warning: "Upozornění", error: "Chyba" };
+  const icons = { success: "✓", info: "i", warning: "!", error: "×" };
+
+  useEffect(() => {
+    const expiresAt = Date.now() + 10_000;
+    const timer = window.setInterval(() => {
+      const remainingSeconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      setSecondsLeft(remainingSeconds);
+      if (remainingSeconds === 0) {
+        window.clearInterval(timer);
+        onDismiss(message.id);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [message.id, onDismiss]);
+
+  return <div className="toast-viewport">
+    <div className={`toast-message ${message.status}`} role={message.status === "error" ? "alert" : "status"} aria-live={message.status === "error" ? "assertive" : "polite"} aria-atomic="true">
+      <span className="toast-icon" aria-hidden="true">{icons[message.status]}</span>
+      <div className="toast-content"><strong>{labels[message.status]}</strong><p>{message.text}</p></div>
+      <span className="toast-countdown" aria-label={`Zpráva zmizí za ${secondsLeft} sekund`}>{secondsLeft}s</span>
+      <button className="toast-dismiss" type="button" onClick={() => onDismiss(message.id)} aria-label="Zavřít oznámení">×</button>
+      <span className="toast-progress" />
+    </div>
+  </div>;
+}
+
 function BatteryIndicators({ device }) {
   return <div className="battery-indicators" aria-label="Stav baterie headsetu">
     <BatteryIndicator label="Headset" percent={device.battery_percent} isCharging={device.is_charging} />
@@ -97,7 +126,8 @@ function Dashboard({ user, onLogout }) {
   const [pairings, setPairings] = useState([]);
   const [pairingForm, setPairingForm] = useState(emptyPairing);
   const [pairingOpen, setPairingOpen] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessageState] = useState(null);
+  const notificationId = useRef(0);
   const [loading, setLoading] = useState(true);
   const [serverStatus, setServerStatus] = useState("unknown");
   const [liveDevices, setLiveDevices] = useState([]);
@@ -121,6 +151,13 @@ function Dashboard({ user, onLogout }) {
   const [activeView, setActiveView] = useState("devices");
   const [deviceSort, setDeviceSort] = useState("name");
 
+  const setMessage = (text, status = "success") => {
+    setMessageState({ id: ++notificationId.current, text, status });
+  };
+  const dismissMessage = useCallback((id) => {
+    setMessageState((current) => current?.id === id ? null : current);
+  }, []);
+
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
     localStorage.setItem("orbit-theme", darkMode ? "dark" : "light");
@@ -142,7 +179,7 @@ function Dashboard({ user, onLogout }) {
     if (updateResult.status === "fulfilled") setLatestUpdate(updateResult.value);
     if (groupsResult.status === "fulfilled") setGroups(groupsResult.value);
     const failedResult = [healthResult, devicesResult, pairingsResult, updateResult, groupsResult].find((result) => result.status === "rejected");
-    if (failedResult) setMessage(failedResult.reason.message);
+    if (failedResult) setMessage(failedResult.reason.message, "error");
     setLoading(false);
   };
 
@@ -161,9 +198,9 @@ function Dashboard({ user, onLogout }) {
       });
       setPairingForm(emptyPairing);
       setPairingOpen(false);
-      setMessage("Nový headset čeká na potvrzení PINem.");
+      setMessage("Nový headset čeká na potvrzení PINem.", "info");
       await loadDevices();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   const sendCommand = async (device, type, payload = undefined) => {
@@ -178,7 +215,7 @@ function Dashboard({ user, onLogout }) {
           : `Příkaz „${type}“ byl zařazen do fronty.`;
       setMessage(message);
       return true;
-    } catch (error) { setMessage(error.message); return false; }
+    } catch (error) { setMessage(error.message, "error"); return false; }
   };
 
   const launchApp = async (device, app) => {
@@ -212,7 +249,7 @@ function Dashboard({ user, onLogout }) {
       setMessage(`Spuštění aplikace bylo zařazeno do fronty na ${successful} zařízeních.`);
       setAppsDevices(null);
     } else {
-      setMessage(`Spuštění aplikace bylo zařazeno na ${successful} zařízeních, ${failed} zařízení příkaz odmítlo.`);
+      setMessage(`Spuštění aplikace bylo zařazeno na ${successful} zařízeních, ${failed} zařízení příkaz odmítlo.`, "warning");
     }
   };
 
@@ -226,7 +263,8 @@ function Dashboard({ user, onLogout }) {
     const failed = results.length - successful;
     setMessage(failed === 0
       ? `Restart byl zařazen do fronty na ${successful} zařízeních.`
-      : `Restart byl zařazen na ${successful} zařízeních, ${failed} zařízení příkaz odmítlo.`);
+      : `Restart byl zařazen na ${successful} zařízeních, ${failed} zařízení příkaz odmítlo.`,
+    failed === 0 ? "success" : "warning");
   };
 
   const lockDevices = async (targetDevices) => {
@@ -240,7 +278,26 @@ function Dashboard({ user, onLogout }) {
     setLockedDeviceIds((current) => [...new Set([...current, ...successfulIds])]);
     setMessage(failed === 0
       ? `Uzamknutí bylo zařazeno pro ${successfulIds.length} zařízení.`
-      : `Uzamknutí bylo zařazeno pro ${successfulIds.length} zařízení; ${failed} příkazů bylo odmítnuto.`);
+      : `Uzamknutí bylo zařazeno pro ${successfulIds.length} zařízení; ${failed} příkazů bylo odmítnuto.`,
+    failed === 0 ? "success" : "warning");
+  };
+
+  const updateDevices = async (targetDevices) => {
+    if (user.role !== "admin") {
+      setMessage("Aktualizovat zařízení může pouze administrátor.", "error");
+      return;
+    }
+    if (targetDevices.length === 0) return;
+    const results = await Promise.allSettled(targetDevices.map((device) => request(`/api/devices/${device.id}/commands`, {
+      method: "POST",
+      body: JSON.stringify({ type: "update" }),
+    })));
+    const successful = results.filter((result) => result.status === "fulfilled").length;
+    const failed = results.length - successful;
+    setMessage(failed === 0
+      ? `Aktualizace Orbit Agenta byla zařazena do fronty na ${successful} zařízeních.`
+      : `Aktualizace byla zařazena na ${successful} zařízeních, ${failed} zařízení příkaz odmítlo.`,
+    failed === 0 ? "success" : "warning");
   };
 
   const removeDevice = async (device) => {
@@ -252,7 +309,7 @@ function Dashboard({ user, onLogout }) {
       setLockedDeviceIds((current) => current.filter((id) => id !== device.id));
       setMessage("Zařízení bylo odstraněno.");
       await loadDevices();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   const confirmPairing = async (pairing) => {
@@ -262,7 +319,7 @@ function Dashboard({ user, onLogout }) {
       await request(`/api/pairing/${pairing.id}/confirm`, { method: "POST", body: JSON.stringify({ pin }) });
       setMessage("Headset byl úspěšně spárován.");
       await loadDevices();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   const rejectPairing = async (pairing) => {
@@ -271,7 +328,7 @@ function Dashboard({ user, onLogout }) {
       await request(`/api/pairing/${pairing.id}/reject`, { method: "POST" });
       setMessage("Požadavek párování byl odmítnut.");
       await loadDevices();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   const openLiveView = (device) => {
@@ -316,7 +373,7 @@ function Dashboard({ user, onLogout }) {
   const saveGroup = async (event) => {
     event.preventDefault();
     if (groupDeviceIds.length === 0) {
-      setMessage("Vyberte alespoň jedno zařízení.");
+      setMessage("Vyberte alespoň jedno zařízení.", "warning");
       return;
     }
     try {
@@ -331,7 +388,7 @@ function Dashboard({ user, onLogout }) {
       setGroupDeviceIds([]);
       setMessage(editingGroupId ? "Skupina byla upravena." : "Skupina byla vytvořena.");
       await loadDevices();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   const removeGroup = async (group) => {
@@ -341,7 +398,7 @@ function Dashboard({ user, onLogout }) {
       if (activeGroupId === group.id) setActiveGroupId(null);
       setMessage("Skupina byla odstraněna.");
       await loadDevices();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   const sendGroupCommand = async (group, type) => {
@@ -349,7 +406,7 @@ function Dashboard({ user, onLogout }) {
       group.device_ids.includes(device.id) && device.status !== "offline" && device.status !== "unknown"
     );
     if (groupDevices.length === 0) {
-      setMessage("Ve skupině nejsou žádná zařízení.");
+      setMessage("Ve skupině nejsou žádná zařízení.", "warning");
       return;
     }
     const results = await Promise.allSettled(groupDevices.map((device) =>
@@ -363,7 +420,8 @@ function Dashboard({ user, onLogout }) {
     const commandLabels = { restart: "Restart", lock: "Uzamknutí", unlock: "Odemknutí" };
     setMessage(failed === 0
       ? `${commandLabels[type]} bylo zařazeno pro ${successful} zařízení skupiny „${group.name}“.`
-      : `${commandLabels[type]} bylo zařazeno pro ${successful} zařízení; ${failed} příkazů bylo odmítnuto.`);
+      : `${commandLabels[type]} bylo zařazeno pro ${successful} zařízení; ${failed} příkazů bylo odmítnuto.`,
+    failed === 0 ? "success" : "warning");
   };
 
   const watchGroup = (group) => {
@@ -399,7 +457,7 @@ function Dashboard({ user, onLogout }) {
       setPasswordForm({ current_password: "", new_password: "" });
       setPasswordOpen(false);
       setMessage("Heslo bylo změněno.");
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
 
   return <main>
@@ -409,18 +467,19 @@ function Dashboard({ user, onLogout }) {
         <button className={`nav-link ${activeView === "devices" ? "active" : ""}`} aria-current={activeView === "devices" ? "page" : undefined} onClick={() => setActiveView("devices")}>Zařízení</button>
         <button className={`nav-link ${activeView === "groups" ? "active" : ""}`} aria-current={activeView === "groups" ? "page" : undefined} onClick={() => setActiveView("groups")}>Skupiny</button>
         {user.role === "admin" && <div className="management-menu" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setManagementMenuOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape") { setManagementMenuOpen(false); event.currentTarget.querySelector(".management-trigger")?.focus(); } }}>
-          <button className={`nav-link management-trigger ${activeView === "device-management" || activeView === "users" ? "active" : ""}`} aria-expanded={managementMenuOpen} aria-haspopup="menu" onClick={() => setManagementMenuOpen((current) => !current)}>Správa <span className="menu-caret" aria-hidden="true">⌄</span></button>
+          <button className={`nav-link management-trigger ${activeView === "device-management" || activeView === "users" || activeView === "ldap-settings" ? "active" : ""}`} aria-expanded={managementMenuOpen} aria-haspopup="menu" onClick={() => setManagementMenuOpen((current) => !current)}>Správa <span className="menu-caret" aria-hidden="true">⌄</span></button>
           {managementMenuOpen && <div className="management-dropdown" role="menu">
             <button className="management-menu-item" role="menuitem" aria-current={activeView === "device-management" ? "page" : undefined} onClick={() => { setActiveView("device-management"); setManagementMenuOpen(false); }}>Správa zařízení</button>
-            <button className="management-menu-item" role="menuitem" aria-current={activeView === "users" ? "page" : undefined} onClick={() => { setActiveView("users"); setManagementMenuOpen(false); }}>Uživatelé a přihlášení</button>
+            <button className="management-menu-item" role="menuitem" aria-current={activeView === "users" ? "page" : undefined} onClick={() => { setActiveView("users"); setManagementMenuOpen(false); }}>Správa uživatelů</button>
+            <button className="management-menu-item" role="menuitem" aria-current={activeView === "ldap-settings" ? "page" : undefined} onClick={() => { setActiveView("ldap-settings"); setManagementMenuOpen(false); }}>Nastavení LDAP</button>
           </div>}
         </div>}
       </nav>
       <div className="header-actions"><span className={`server-connection ${serverStatus}`} aria-label={connectionLabels[serverStatus]} title={connectionLabels[serverStatus]}>{serverStatus === "online" ? "✓" : serverStatus === "offline" ? "×" : "…"}</span><button className="icon-button secondary" onClick={() => setDarkMode((current) => !current)} aria-label={darkMode ? "Přepnout na světlý režim" : "Přepnout na tmavý režim"} title={darkMode ? "Světlý režim" : "Tmavý režim"}>{darkMode ? "☀" : "☾"}</button><div className="profile-menu"><button className="profile-button" onClick={() => setProfileOpen((current) => !current)} aria-expanded={profileOpen} aria-haspopup="menu" aria-label="Otevřít profil" title="Profil"><span className="profile-avatar">{user.username.slice(0, 1).toUpperCase()}</span></button>{profileOpen && <div className="profile-dropdown" role="menu"><div className="profile-summary"><strong>{user.username}</strong><span>{user.role}</span></div>{user.auth_source === "local" && <button role="menuitem" onClick={() => { setPasswordOpen((current) => !current); setProfileOpen(false); }}>Změnit heslo</button>}<button role="menuitem" onClick={onLogout}>Odhlásit</button></div>}</div></div>
     </header>
-    {message && <div className="notice">{message}</div>}
+    {message && <ToastNotification key={message.id} message={message} onDismiss={dismissMessage} />}
     {passwordOpen && <section className="card password-card"><div className="section-heading"><h2>Změnit heslo</h2><button className="close-button" onClick={() => setPasswordOpen(false)} aria-label="Zavřít">×</button></div><form className="password-form" onSubmit={changePassword}><label>Současné heslo<input required type="password" value={passwordForm.current_password} onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })} /></label><label>Nové heslo<input required minLength="12" type="password" value={passwordForm.new_password} onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })} placeholder="min. 12 znaků" /></label><button className="primary">Uložit nové heslo</button></form></section>}
-    {activeView === "users" ? <UserManagement setMessage={setMessage} /> : <>
+    {["users", "ldap-settings"].includes(activeView) ? <UserManagement section={activeView} setMessage={setMessage} /> : <>
     {activeView === "device-management" && user.role === "admin" && pairingOpen && <section className="card pairing-form-card"><div className="section-heading"><div><p className="eyebrow">NOVÉ ZAŘÍZENÍ</p><h2>Spustit párování</h2></div><button className="close-button" onClick={() => setPairingOpen(false)} aria-label="Zavřít">×</button></div><p className="muted">V prototypu zde simulujete discovery packet z aplikace headsetu.</p><form className="pairing-form" onSubmit={discoverDevice}><label>Název headsetu<input required autoFocus value={pairingForm.name} onChange={(e) => setPairingForm({ ...pairingForm, name: e.target.value })} placeholder="Např. Quest učebna 1" /></label><label>Sériové číslo<input required value={pairingForm.serial_number} onChange={(e) => setPairingForm({ ...pairingForm, serial_number: e.target.value })} /></label><label>PIN z headsetu<input required inputMode="numeric" pattern="[0-9]{4}" maxLength="4" value={pairingForm.pin} onChange={(e) => setPairingForm({ ...pairingForm, pin: e.target.value.replace(/\D/g, "") })} placeholder="4 číslice" /></label><div className="form-actions"><button type="button" onClick={() => setPairingOpen(false)}>Zrušit</button><button className="primary">Odeslat discovery</button></div></form></section>}
     {activeView === "device-management" && user.role === "admin" && <section className="card pairing-card"><div className="section-heading"><div><p className="eyebrow">SPRÁVA ZAŘÍZENÍ</p><h2>Čekající párování</h2><span>{pairings.length} čeká na potvrzení</span></div><button className="primary" onClick={() => setPairingOpen(true)}>{pairingOpen ? "Přidat další zařízení" : "Přidat zařízení"}</button></div>{pairings.length === 0 ? <div className="empty"><p>Nemáte žádné čekající požadavky na párování.</p></div> : pairings.map((pairing) => <article className="device" key={pairing.id}><div><h3>{pairing.name}</h3><p className="muted">{pairing.model} · {pairing.serial_number}</p><span className="status unknown">čeká na potvrzení</span></div><div className="pairing-actions"><button className="primary" onClick={() => confirmPairing(pairing)}>Potvrdit PINem</button><button className="danger" onClick={() => rejectPairing(pairing)}>Odmítnout</button></div></article>)}</section>}
     {activeView === "device-management" && user.role === "admin" && <section className="card device-management-card"><div className="section-heading"><div><p className="eyebrow">PŘIPOJENÉ HEADSETY</p><h2>Správa zařízení</h2></div><span>{devices.length} zařízení</span></div>{devices.length === 0 ? <div className="empty"><p>Zatím není připojené žádné zařízení.</p><button className="primary" onClick={() => setPairingOpen(true)}>Přidat první zařízení</button></div> : <div className="device-management-list">{devices.map((device) => <article className="device-management-row" key={device.id}><div className="device-management-info"><strong>{device.name}</strong><span>{device.model} · {device.serial_number}</span></div><span className={`status ${device.status}`}>{statusLabels[device.status] || device.status}</span><button className="danger" onClick={() => removeDevice(device)}>Odstranit</button></article>)}</div>}</section>}
@@ -493,7 +552,7 @@ function Dashboard({ user, onLogout }) {
               <button className="web-share-button" disabled={device.status !== "online"} onClick={() => openWebShare(device)} title="Sdílet obrazovku webu do headsetu">Web <span className="direction-arrow" aria-hidden="true">→</span> headset</button>
               <InstalledAppsButton apps={device.installed_apps || []} onClick={() => setAppsDevice(device)} />
               <button onClick={() => sendCommand(device, "restart")}>Restart</button>
-              {updateAvailable && <button className="primary" disabled={device.status !== "online"} onClick={() => sendCommand(device, "update")}>Aktualizovat · {latestUpdate.version}</button>}
+              {updateAvailable && user.role === "admin" && <button className="primary" disabled={device.status !== "online"} onClick={() => sendCommand(device, "update")}>Aktualizovat · {latestUpdate.version}</button>}
               <button onClick={() => toggleDeviceLock(device)}>{lockedDeviceIds.includes(device.id) ? "Odemknout" : "Uzamknout"}</button>
               <button className="details-toggle" onClick={() => toggleDeviceDetails(device.id)} aria-expanded={isExpanded} aria-label={`${isExpanded ? "Skrýt" : "Zobrazit"} podrobnosti zařízení ${device.name}`}>
                 <svg className={`details-chevron ${isExpanded ? "expanded" : ""}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg>
@@ -528,9 +587,12 @@ function Dashboard({ user, onLogout }) {
     </section>}
     {liveDevices.length > 0 && <LiveViewGallery
       devices={liveDevices}
+      canUpdate={user.role === "admin"}
+      updatableDevices={user.role === "admin" ? liveDevices.filter((device) => device.status === "online" && latestUpdate?.download_url && isUpdateAvailable(device.firmware_version, latestUpdate.version)) : []}
       onClose={closeLiveView}
       onCloseAll={() => setLiveDevices([])}
       onRestartAll={() => restartDevices(liveDevices)}
+      onUpdateAll={(targetDevices) => updateDevices(targetDevices)}
       onOpenApps={() => setAppsDevices(liveDevices)}
       onLockAll={() => lockDevices(liveDevices)}
       onShareToHeadsets={() => setWebShareDevices(liveDevices.filter((device) => device.status === "online"))}
@@ -542,7 +604,7 @@ function Dashboard({ user, onLogout }) {
   </main>;
 }
 
-function UserManagement({ setMessage }) {
+function UserManagement({ section, setMessage }) {
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState({ username: "", password: "", role: "user" });
   const [directory, setDirectory] = useState({
@@ -560,16 +622,19 @@ function UserManagement({ setMessage }) {
   });
   const [testingDirectory, setTestingDirectory] = useState(false);
   const loadUsers = async () => {
-    try { setUsers(await request("/api/users")); } catch (error) { setMessage(error.message); }
+    try { setUsers(await request("/api/users")); } catch (error) { setMessage(error.message, "error"); }
   };
   const loadDirectoryConfig = async () => {
     try {
       const saved = await request("/api/auth/directory");
       setDirectory((current) => ({ ...current, ...saved }));
     }
-    catch (error) { setMessage(error.message); }
+    catch (error) { setMessage(error.message, "error"); }
   };
-  useEffect(() => { loadUsers(); loadDirectoryConfig(); }, []);
+  useEffect(() => {
+    if (section === "users") loadUsers();
+    else loadDirectoryConfig();
+  }, [section]);
   const addUser = async (event) => {
     event.preventDefault();
     try {
@@ -577,19 +642,19 @@ function UserManagement({ setMessage }) {
       setForm({ username: "", password: "", role: "user" });
       setMessage("Uživatel byl přidán.");
       await loadUsers();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
   const removeUser = async (user) => {
     if (!window.confirm(`Opravdu odstranit uživatele „${user.username}“?`)) return;
     try { await request(`/api/users/${user.id}`, { method: "DELETE" }); setMessage("Uživatel byl odstraněn."); await loadUsers(); }
-    catch (error) { setMessage(error.message); }
+    catch (error) { setMessage(error.message, "error"); }
   };
   const updateRole = async (user, role) => {
     try {
       await request(`/api/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role }) });
       setMessage(`Role uživatele ${user.username} byla změněna.`);
       await loadUsers();
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
   const saveDirectoryConfig = async (event) => {
     event.preventDefault();
@@ -600,17 +665,17 @@ function UserManagement({ setMessage }) {
       });
       setDirectory((current) => ({ ...current, ...saved, bind_password: "", clear_bind_password: false }));
       setMessage("Nastavení adresářového přihlašování bylo uloženo.");
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setMessage(error.message, "error"); }
   };
   const testDirectoryConfig = async () => {
     setTestingDirectory(true);
     try {
       const result = await request("/api/auth/directory/test", { method: "POST" });
-      setMessage(result.message);
-    } catch (error) { setMessage(error.message); }
+      setMessage(result.message, result.success ? "success" : "warning");
+    } catch (error) { setMessage(error.message, "error"); }
     finally { setTestingDirectory(false); }
   };
-  return <>
+  return <div className={`user-management ${section}`}>
     <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">ADMINISTRACE</p><h2>Uživatelé</h2></div><span>{users.length} účtů</span></div><form className="user-form" onSubmit={addUser}><label>Uživatelské jméno<input required minLength="3" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label><label>Heslo<input required minLength="12" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="min. 12 znaků" /></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">user</option><option value="admin">admin</option></select></label><button className="primary">Přidat uživatele</button></form><div className="user-list">{users.map((listedUser) => <div className="user-row" key={listedUser.id}><span>{listedUser.username}</span><span className="status unknown">{listedUser.auth_source === "ldap" ? "AD/LDAP" : "místní"}</span><select aria-label={`Role uživatele ${listedUser.username}`} value={listedUser.role} disabled={listedUser.is_initial_admin} onChange={(event) => updateRole(listedUser, event.target.value)}><option value="user">user</option><option value="admin">admin</option></select>{!listedUser.is_initial_admin && <button className="danger" onClick={() => removeUser(listedUser)}>Odstranit</button>}</div>)}</div></section>
     <section className="card users-card"><div className="section-heading"><div><p className="eyebrow">PŘIHLÁŠENÍ</p><h2>Active Directory / LDAP</h2></div><span>{directory.enabled ? "zapnuto" : "vypnuto"}</span></div><p className="muted">Místní účty zůstávají dostupné. Nový adresářový účet vznikne při prvním úspěšném přihlášení a dostane roli user; administrátor ji může změnit níže.</p><form className="directory-form" onSubmit={saveDirectoryConfig}>
       <label className="directory-toggle"><input type="checkbox" checked={directory.enabled} onChange={(event) => setDirectory({ ...directory, enabled: event.target.checked })} /> Povolit přihlašování přes AD/LDAP</label>
@@ -628,7 +693,7 @@ function UserManagement({ setMessage }) {
       <p className="muted directory-help">Pro zabezpečené spojení použijte <code>ldaps://</code> nebo <code>ldap://</code> se StartTLS. Ve výchozím stavu musí být certifikát serveru důvěryhodný v systému.</p>
       <div className="directory-actions"><button type="button" className="secondary" onClick={testDirectoryConfig} disabled={testingDirectory}>{testingDirectory ? "Testuji…" : "Otestovat uložené nastavení"}</button><button className="primary" disabled={testingDirectory}>Uložit nastavení LDAP</button></div>
     </form></section>
-  </>;
+  </div>;
 }
 
 function FullscreenIcon({ isFullscreen }) {
@@ -638,7 +703,7 @@ function FullscreenIcon({ isFullscreen }) {
   return <svg className="fullscreen-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d={path} /></svg>;
 }
 
-function LiveViewGallery({ devices, onClose, onCloseAll, onRestartAll, onOpenApps, onLockAll, onShareToHeadsets }) {
+function LiveViewGallery({ devices, canUpdate, updatableDevices, onClose, onCloseAll, onRestartAll, onUpdateAll, onOpenApps, onLockAll, onShareToHeadsets }) {
   const galleryRef = useRef(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState("");
@@ -672,6 +737,7 @@ function LiveViewGallery({ devices, onClose, onCloseAll, onRestartAll, onOpenApp
       <div><p className="eyebrow">ŽIVÉ PŘENOSY</p><h2>{devices.length} {devices.length === 1 ? "headset" : "headsety"} současně</h2></div>
       <div className="gallery-bulk-actions">
         <button className="secondary" onClick={onRestartAll}>Restartovat</button>
+        {canUpdate && <button className="primary" disabled={updatableDevices.length === 0} onClick={() => onUpdateAll(updatableDevices)}>Aktualizovat ({updatableDevices.length})</button>}
         <button className="secondary" onClick={onOpenApps}>Spustit aplikaci</button>
         <button className="secondary" onClick={onLockAll}>Uzamknout</button>
         <button className="web-share-button" disabled={onlineDevices.length === 0} onClick={onShareToHeadsets}>Web <span className="direction-arrow" aria-hidden="true">→</span> Headset</button>

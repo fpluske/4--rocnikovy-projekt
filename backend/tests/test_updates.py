@@ -10,12 +10,13 @@ from unittest.mock import patch
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["AUTH_SECRET"] = "test-secret-for-updates"
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app import main
 from app.database import Base, SessionLocal, engine
-from app.models import Command, CommandStatus, CommandType, Device, UpdatePackage
-from app.schemas import DeviceHeartbeat
+from app.models import Command, CommandStatus, CommandType, Device, UpdatePackage, UserRole
+from app.schemas import CommandCreate, DeviceHeartbeat
 
 
 class UpdatePackageTests(unittest.TestCase):
@@ -81,6 +82,28 @@ class UpdatePackageTests(unittest.TestCase):
     def test_version_comparison_pads_missing_components(self) -> None:
         self.assertTrue(main.is_newer_version("1.2.10", "1.2.9"))
         self.assertFalse(main.is_newer_version("1.2.0", "1.2"))
+
+    def test_regular_user_cannot_queue_agent_update(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        self.db.add(device)
+        self.db.commit()
+        request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(role=UserRole.user)))
+
+        with self.assertRaises(HTTPException) as error:
+            main.create_command(device.id, CommandCreate(type=CommandType.update), request, self.db)
+
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertIsNone(self.db.scalar(select(Command)))
+
+    def test_regular_user_can_still_queue_non_update_commands(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        self.db.add(device)
+        self.db.commit()
+        request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(role=UserRole.user)))
+
+        command = main.create_command(device.id, CommandCreate(type=CommandType.restart), request, self.db)
+
+        self.assertEqual(command.type, CommandType.restart)
 
     def test_heartbeat_completes_acknowledged_update_when_new_version_is_reported(self) -> None:
         device = Device(name="Quest", serial_number="quest-serial")
