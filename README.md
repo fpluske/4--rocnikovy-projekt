@@ -70,8 +70,9 @@ migracemi.
 Příkaz **Spustit** u uživatelské aplikace odešle její package name agentovi,
 který ji otevře pomocí launcher intentu. Příkazy **Uzamknout** a **Odemknout** používají Android Lock Task (kiosk) režim.
 V tomto režimu uživatel nemůže opustit agentovou aplikaci ani spouštět jiné
-aplikace; odemknutí probíhá pouze příkazem z webové administrace. Pro jeho
-funkčnost musí být agent při nasazení provisionován jako Device Owner. Příkaz
+aplikace; uživatelské aplikace se při uzamčení pozastaví a při odemknutí z webové
+administrace obnoví. Systémové aplikace zůstávají nedotčené. Pro jeho funkčnost
+musí být agent při nasazení provisionován jako Device Owner. Příkaz
 **Vypnout** není na běžném Androidu dostupný přes veřejné API.
 
 Vztahy:

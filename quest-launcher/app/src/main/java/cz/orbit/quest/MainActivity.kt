@@ -9,6 +9,8 @@ import android.content.SharedPreferences
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -71,6 +73,7 @@ class MainActivity : Activity() {
         const val DEVICE_NAME = "device_name"
         const val PENDING_PAIRING_ID = "pending_pairing_id"
         const val LOCKED = "locked"
+        private const val LOCKED_APP_PACKAGES = "locked_app_packages"
         const val SCREEN_CAPTURE_REQUEST = 1001
         const val ACTION_SHOW_UPDATE_PROGRESS = "cz.orbit.quest.action.SHOW_UPDATE_PROGRESS"
         const val ACTION_START_SCREEN_CAPTURE = "cz.orbit.quest.action.START_SCREEN_CAPTURE"
@@ -1054,6 +1057,8 @@ class MainActivity : Activity() {
     }
 
     private fun enterKioskMode() {
+        val wasLocked = preferences.getBoolean(LOCKED, false)
+        val appsAlreadyHandled = preferences.contains(LOCKED_APP_PACKAGES)
         getSystemService(DevicePolicyManager::class.java).setLockTaskPackages(
             ComponentName(this, OrbitDeviceAdminReceiver::class.java),
             arrayOf(packageName),
@@ -1063,12 +1068,49 @@ class MainActivity : Activity() {
         }
         preferences.edit().putBoolean(LOCKED, true).apply()
         setKioskMode(true)
+        if (!wasLocked || !appsAlreadyHandled) suspendUserApps()
     }
 
     private fun exitKioskMode() {
+        val suspendedPackages = preferences.getStringSet(LOCKED_APP_PACKAGES, emptySet()).orEmpty()
+        if (suspendedPackages.isNotEmpty()) {
+            val failedPackages = getSystemService(DevicePolicyManager::class.java).setPackagesSuspended(
+                ComponentName(this, OrbitDeviceAdminReceiver::class.java),
+                suspendedPackages.toTypedArray(),
+                false,
+            )
+            preferences.edit().putStringSet(LOCKED_APP_PACKAGES, failedPackages.toSet()).apply()
+            if (failedPackages.isNotEmpty()) {
+                throw IllegalStateException("Nepodařilo se obnovit aplikace: ${failedPackages.joinToString()}")
+            }
+        }
+        preferences.edit().remove(LOCKED_APP_PACKAGES).apply()
         stopLockTask()
         preferences.edit().putBoolean(LOCKED, false).apply()
         setKioskMode(false)
+    }
+
+    private fun suspendUserApps() {
+        val admin = ComponentName(this, OrbitDeviceAdminReceiver::class.java)
+        val packageNames = packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+            .asSequence()
+            .filter { it.packageName != packageName && it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+            .map { it.packageName }
+            .filterNot(packageManager::isPackageSuspended)
+            .toSet()
+        preferences.edit().putStringSet(LOCKED_APP_PACKAGES, packageNames).apply()
+        if (packageNames.isEmpty()) return
+
+        val failedPackages = getSystemService(DevicePolicyManager::class.java).setPackagesSuspended(
+            admin,
+            packageNames.toTypedArray(),
+            true,
+        )
+        val suspendedPackages = packageNames - failedPackages.toSet()
+        preferences.edit().putStringSet(LOCKED_APP_PACKAGES, suspendedPackages).apply()
+        if (failedPackages.isNotEmpty()) {
+            throw IllegalStateException("Nepodařilo se zavřít aplikace: ${failedPackages.joinToString()}")
+        }
     }
 
     private fun json(value: String) = JSONObject.quote(value)

@@ -43,6 +43,8 @@ class OrbitAgentService : Service() {
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val COMMAND_POLL_INTERVAL_MS = 5_000L
         private const val LOCKED_ACTIVITY_CHECK_INTERVAL_MS = 1_000L
+        private const val INITIAL_USAGE_LOOKBACK_MS = 24 * 60 * 60 * 1_000L
+        private const val USAGE_EVENT_OVERLAP_MS = 5_000L
         private const val PREFS = "orbit_quest"
         private const val PAIRED_BACKEND_URL = "paired_backend_url"
         private const val PAIRED_DEVICE_ID = "paired_device_id"
@@ -62,6 +64,9 @@ class OrbitAgentService : Service() {
     private val heartbeatInFlight = AtomicBoolean(false)
     private val commandPollInFlight = AtomicBoolean(false)
     private val deviceStatus = AtomicReference("online")
+    private var lastUsageStatsQueryTime = 0L
+    private var foregroundPackageFromUsageStats: String? = null
+    private var usageStatsAccessWarningLogged = false
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val status = when (intent.action) {
@@ -298,32 +303,45 @@ class OrbitAgentService : Service() {
     }
 
     private fun readForegroundPackage(): String? {
+        readForegroundPackageFromUsageStats()?.let { return it }
         return try {
             getSystemService(ActivityManager::class.java)
                 ?.getRunningTasks(1)
                 ?.firstOrNull()
                 ?.topActivity
                 ?.packageName
-                ?: readForegroundPackageFromUsageStats()
         } catch (error: SecurityException) {
             Log.w("OrbitQuest", "Aktivní aplikaci nelze zjistit přes ActivityManager.", error)
-            readForegroundPackageFromUsageStats()
+            null
         }
     }
 
+    @Synchronized
     private fun readForegroundPackageFromUsageStats(): String? {
         val usageStatsManager = getSystemService(UsageStatsManager::class.java) ?: return null
         val endTime = System.currentTimeMillis()
-        val events = usageStatsManager.queryEvents(endTime - 60_000L, endTime)
-        val event = UsageEvents.Event()
-        var foregroundPackage: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                foregroundPackage = event.packageName
+        val beginTime = if (lastUsageStatsQueryTime == 0L) {
+            endTime - INITIAL_USAGE_LOOKBACK_MS
+        } else {
+            (lastUsageStatsQueryTime - USAGE_EVENT_OVERLAP_MS).coerceAtLeast(endTime - INITIAL_USAGE_LOOKBACK_MS)
+        }
+        try {
+            val events = usageStatsManager.queryEvents(beginTime, endTime)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    foregroundPackageFromUsageStats = event.packageName
+                }
+            }
+            lastUsageStatsQueryTime = endTime
+        } catch (error: SecurityException) {
+            if (!usageStatsAccessWarningLogged) {
+                Log.w("OrbitQuest", "Přístup k historii používání aplikací nebyl povolen.", error)
+                usageStatsAccessWarningLogged = true
             }
         }
-        return foregroundPackage
+        return foregroundPackageFromUsageStats
     }
 
     private fun readControllerBatteryLevel(controllerType: Int): Int? {
