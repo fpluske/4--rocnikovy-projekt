@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import "./theme.css";
 
 const emptyPairing = { name: "", serial_number: "", model: "Meta Quest 2", pin: "" };
 
@@ -16,6 +17,33 @@ const connectionLabels = {
   offline: "Server odpojen",
   unknown: "Ověřuji server",
 };
+
+function compareDeviceText(first, second) {
+  return String(first ?? "").localeCompare(String(second ?? ""), "cs", { numeric: true, sensitivity: "base" });
+}
+
+function sortDevices(devices, sortBy) {
+  const statusPriority = { online: 0, standby: 1 };
+  const batteryPercent = (device) => Number.isFinite(device.battery_percent) ? device.battery_percent : -1;
+
+  return [...devices].sort((first, second) => {
+    const statusOrder = (statusPriority[first.status] ?? 2) - (statusPriority[second.status] ?? 2);
+    if (statusOrder !== 0) return statusOrder;
+
+    if (sortBy === "battery") {
+      const batteryOrder = batteryPercent(second) - batteryPercent(first);
+      if (batteryOrder !== 0) return batteryOrder;
+    } else if (sortBy === "id") {
+      const idOrder = compareDeviceText(first.id, second.id);
+      if (idOrder !== 0) return idOrder;
+    } else {
+      const nameOrder = compareDeviceText(first.name, second.name);
+      if (nameOrder !== 0) return nameOrder;
+    }
+
+    return compareDeviceText(first.name, second.name) || compareDeviceText(first.id, second.id);
+  });
+}
 
 function BatteryIndicator({ label, percent, isCharging }) {
   const level = percent === null || percent === undefined ? "unknown" : percent <= 30 ? "low" : percent <= 60 ? "medium" : "high";
@@ -73,7 +101,7 @@ function Dashboard({ user, onLogout }) {
   const [loading, setLoading] = useState(true);
   const [serverStatus, setServerStatus] = useState("unknown");
   const [liveDevices, setLiveDevices] = useState([]);
-  const [webShareDevice, setWebShareDevice] = useState(null);
+  const [webShareDevices, setWebShareDevices] = useState(null);
   const [appsDevice, setAppsDevice] = useState(null);
   const [appsDevices, setAppsDevices] = useState(null);
   const [lockedDeviceIds, setLockedDeviceIds] = useState([]);
@@ -89,7 +117,9 @@ function Dashboard({ user, onLogout }) {
   const [passwordForm, setPasswordForm] = useState({ current_password: "", new_password: "" });
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [activeView, setActiveView] = useState("dashboard");
+  const [managementMenuOpen, setManagementMenuOpen] = useState(false);
+  const [activeView, setActiveView] = useState("devices");
+  const [deviceSort, setDeviceSort] = useState("name");
 
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
@@ -186,6 +216,33 @@ function Dashboard({ user, onLogout }) {
     }
   };
 
+  const restartDevices = async (targetDevices) => {
+    if (targetDevices.length === 0) return;
+    const results = await Promise.allSettled(targetDevices.map((device) => request(`/api/devices/${device.id}/commands`, {
+      method: "POST",
+      body: JSON.stringify({ type: "restart" }),
+    })));
+    const successful = results.filter((result) => result.status === "fulfilled").length;
+    const failed = results.length - successful;
+    setMessage(failed === 0
+      ? `Restart byl zařazen do fronty na ${successful} zařízeních.`
+      : `Restart byl zařazen na ${successful} zařízeních, ${failed} zařízení příkaz odmítlo.`);
+  };
+
+  const lockDevices = async (targetDevices) => {
+    if (targetDevices.length === 0) return;
+    const results = await Promise.allSettled(targetDevices.map((device) => request(`/api/devices/${device.id}/commands`, {
+      method: "POST",
+      body: JSON.stringify({ type: "lock" }),
+    })));
+    const successfulIds = results.flatMap((result, index) => result.status === "fulfilled" ? [targetDevices[index].id] : []);
+    const failed = results.length - successfulIds.length;
+    setLockedDeviceIds((current) => [...new Set([...current, ...successfulIds])]);
+    setMessage(failed === 0
+      ? `Uzamknutí bylo zařazeno pro ${successfulIds.length} zařízení.`
+      : `Uzamknutí bylo zařazeno pro ${successfulIds.length} zařízení; ${failed} příkazů bylo odmítnuto.`);
+  };
+
   const removeDevice = async (device) => {
     if (!window.confirm(`Opravdu odstranit zařízení „${device.name}“?`)) return;
     try {
@@ -226,7 +283,7 @@ function Dashboard({ user, onLogout }) {
   };
 
   const openWebShare = (device) => {
-    setWebShareDevice(device);
+    setWebShareDevices([device]);
   };
 
   const toggleLiveDeviceSelection = (deviceId) => {
@@ -320,8 +377,10 @@ function Dashboard({ user, onLogout }) {
   const visibleDevices = activeGroup
     ? devices.filter((device) => activeGroup.device_ids.includes(device.id))
     : devices;
+  const sortedVisibleDevices = sortDevices(visibleDevices, deviceSort);
   const allOnlineSelected = onlineDevices.length > 0 && onlineDevices.every((device) => selectedLiveDeviceIds.includes(device.id));
   const selectedDevices = devices.filter((device) => selectedLiveDeviceIds.includes(device.id));
+  const selectedOnlineDevices = selectedDevices.filter((device) => device.status === "online");
   const toggleAllOnlineSelection = () => {
     setSelectedLiveDeviceIds((current) => allOnlineSelected
       ? current.filter((id) => !onlineDevices.some((device) => device.id === id))
@@ -344,13 +403,28 @@ function Dashboard({ user, onLogout }) {
   };
 
   return <main>
-    <header><div className="brand"><h1>Orbit Hub</h1></div><div className="header-actions"><span className={`server-connection ${serverStatus}`} aria-label={connectionLabels[serverStatus]} title={connectionLabels[serverStatus]}>{serverStatus === "online" ? "✓" : serverStatus === "offline" ? "×" : "…"}</span><button className="icon-button secondary" onClick={() => setDarkMode((current) => !current)} aria-label={darkMode ? "Přepnout na světlý režim" : "Přepnout na tmavý režim"} title={darkMode ? "Světlý režim" : "Tmavý režim"}>{darkMode ? "☀" : "☾"}</button>{user.role === "admin" && <button className="nav-button secondary" onClick={() => setActiveView((current) => current === "users" ? "dashboard" : "users")}>{activeView === "users" ? "Zařízení" : "Uživatelé a přihlášení"}</button>}<div className="profile-menu"><button className="profile-button" onClick={() => setProfileOpen((current) => !current)} aria-expanded={profileOpen} aria-haspopup="menu" aria-label="Otevřít profil" title="Profil"><span className="profile-avatar">{user.username.slice(0, 1).toUpperCase()}</span></button>{profileOpen && <div className="profile-dropdown" role="menu"><div className="profile-summary"><strong>{user.username}</strong><span>{user.role}</span></div>{user.auth_source === "local" && <button role="menuitem" onClick={() => { setPasswordOpen((current) => !current); setProfileOpen(false); }}>Změnit heslo</button>}<button role="menuitem" onClick={onLogout}>Odhlásit</button></div>}</div></div></header>
+    <header className="app-header">
+      <div className="brand"><img className="brand-logo" src="/logo.png" alt="" /><div className="brand-copy"><p className="eyebrow">SPRÁVA ZAŘÍZENÍ</p><h1>Orbit Hub</h1></div></div>
+      <nav className="main-nav" aria-label="Hlavní navigace">
+        <button className={`nav-link ${activeView === "devices" ? "active" : ""}`} aria-current={activeView === "devices" ? "page" : undefined} onClick={() => setActiveView("devices")}>Zařízení</button>
+        <button className={`nav-link ${activeView === "groups" ? "active" : ""}`} aria-current={activeView === "groups" ? "page" : undefined} onClick={() => setActiveView("groups")}>Skupiny</button>
+        {user.role === "admin" && <div className="management-menu" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setManagementMenuOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape") { setManagementMenuOpen(false); event.currentTarget.querySelector(".management-trigger")?.focus(); } }}>
+          <button className={`nav-link management-trigger ${activeView === "device-management" || activeView === "users" ? "active" : ""}`} aria-expanded={managementMenuOpen} aria-haspopup="menu" onClick={() => setManagementMenuOpen((current) => !current)}>Správa <span className="menu-caret" aria-hidden="true">⌄</span></button>
+          {managementMenuOpen && <div className="management-dropdown" role="menu">
+            <button className="management-menu-item" role="menuitem" aria-current={activeView === "device-management" ? "page" : undefined} onClick={() => { setActiveView("device-management"); setManagementMenuOpen(false); }}>Správa zařízení</button>
+            <button className="management-menu-item" role="menuitem" aria-current={activeView === "users" ? "page" : undefined} onClick={() => { setActiveView("users"); setManagementMenuOpen(false); }}>Uživatelé a přihlášení</button>
+          </div>}
+        </div>}
+      </nav>
+      <div className="header-actions"><span className={`server-connection ${serverStatus}`} aria-label={connectionLabels[serverStatus]} title={connectionLabels[serverStatus]}>{serverStatus === "online" ? "✓" : serverStatus === "offline" ? "×" : "…"}</span><button className="icon-button secondary" onClick={() => setDarkMode((current) => !current)} aria-label={darkMode ? "Přepnout na světlý režim" : "Přepnout na tmavý režim"} title={darkMode ? "Světlý režim" : "Tmavý režim"}>{darkMode ? "☀" : "☾"}</button><div className="profile-menu"><button className="profile-button" onClick={() => setProfileOpen((current) => !current)} aria-expanded={profileOpen} aria-haspopup="menu" aria-label="Otevřít profil" title="Profil"><span className="profile-avatar">{user.username.slice(0, 1).toUpperCase()}</span></button>{profileOpen && <div className="profile-dropdown" role="menu"><div className="profile-summary"><strong>{user.username}</strong><span>{user.role}</span></div>{user.auth_source === "local" && <button role="menuitem" onClick={() => { setPasswordOpen((current) => !current); setProfileOpen(false); }}>Změnit heslo</button>}<button role="menuitem" onClick={onLogout}>Odhlásit</button></div>}</div></div>
+    </header>
     {message && <div className="notice">{message}</div>}
     {passwordOpen && <section className="card password-card"><div className="section-heading"><h2>Změnit heslo</h2><button className="close-button" onClick={() => setPasswordOpen(false)} aria-label="Zavřít">×</button></div><form className="password-form" onSubmit={changePassword}><label>Současné heslo<input required type="password" value={passwordForm.current_password} onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })} /></label><label>Nové heslo<input required minLength="12" type="password" value={passwordForm.new_password} onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })} placeholder="min. 12 znaků" /></label><button className="primary">Uložit nové heslo</button></form></section>}
     {activeView === "users" ? <UserManagement setMessage={setMessage} /> : <>
-    {pairingOpen && user.role === "admin" && <section className="card pairing-form-card"><div className="section-heading"><div><p className="eyebrow">NOVÉ ZAŘÍZENÍ</p><h2>Spustit párování</h2></div><button className="close-button" onClick={() => setPairingOpen(false)} aria-label="Zavřít">×</button></div><p className="muted">V prototypu zde simulujete discovery packet z aplikace headsetu.</p><form className="pairing-form" onSubmit={discoverDevice}><label>Název headsetu<input required autoFocus value={pairingForm.name} onChange={(e) => setPairingForm({ ...pairingForm, name: e.target.value })} placeholder="Např. Quest učebna 1" /></label><label>Sériové číslo<input required value={pairingForm.serial_number} onChange={(e) => setPairingForm({ ...pairingForm, serial_number: e.target.value })} /></label><label>PIN z headsetu<input required inputMode="numeric" pattern="[0-9]{4}" maxLength="4" value={pairingForm.pin} onChange={(e) => setPairingForm({ ...pairingForm, pin: e.target.value.replace(/\D/g, "") })} placeholder="4 číslice" /></label><div className="form-actions"><button type="button" onClick={() => setPairingOpen(false)}>Zrušit</button><button className="primary">Odeslat discovery</button></div></form></section>}
-    {pairings.length > 0 && user.role === "admin" && <section className="card pairing-card"><div className="section-heading"><h2>Čekající párování</h2><span>{pairings.length} nové</span></div>{pairings.map((pairing) => <article className="device" key={pairing.id}><div><h3>{pairing.name}</h3><p className="muted">{pairing.model} · {pairing.serial_number}</p><span className="status unknown">čeká na potvrzení</span></div><div className="pairing-actions"><button className="primary" onClick={() => confirmPairing(pairing)}>Potvrdit PINem</button><button className="danger" onClick={() => rejectPairing(pairing)}>Odmítnout</button></div></article>)}</section>}
-    {groupModalOpen && user.role === "admin" && <section className="card pairing-form-card">
+    {activeView === "device-management" && user.role === "admin" && pairingOpen && <section className="card pairing-form-card"><div className="section-heading"><div><p className="eyebrow">NOVÉ ZAŘÍZENÍ</p><h2>Spustit párování</h2></div><button className="close-button" onClick={() => setPairingOpen(false)} aria-label="Zavřít">×</button></div><p className="muted">V prototypu zde simulujete discovery packet z aplikace headsetu.</p><form className="pairing-form" onSubmit={discoverDevice}><label>Název headsetu<input required autoFocus value={pairingForm.name} onChange={(e) => setPairingForm({ ...pairingForm, name: e.target.value })} placeholder="Např. Quest učebna 1" /></label><label>Sériové číslo<input required value={pairingForm.serial_number} onChange={(e) => setPairingForm({ ...pairingForm, serial_number: e.target.value })} /></label><label>PIN z headsetu<input required inputMode="numeric" pattern="[0-9]{4}" maxLength="4" value={pairingForm.pin} onChange={(e) => setPairingForm({ ...pairingForm, pin: e.target.value.replace(/\D/g, "") })} placeholder="4 číslice" /></label><div className="form-actions"><button type="button" onClick={() => setPairingOpen(false)}>Zrušit</button><button className="primary">Odeslat discovery</button></div></form></section>}
+    {activeView === "device-management" && user.role === "admin" && <section className="card pairing-card"><div className="section-heading"><div><p className="eyebrow">SPRÁVA ZAŘÍZENÍ</p><h2>Čekající párování</h2><span>{pairings.length} čeká na potvrzení</span></div><button className="primary" onClick={() => setPairingOpen(true)}>{pairingOpen ? "Přidat další zařízení" : "Přidat zařízení"}</button></div>{pairings.length === 0 ? <div className="empty"><p>Nemáte žádné čekající požadavky na párování.</p></div> : pairings.map((pairing) => <article className="device" key={pairing.id}><div><h3>{pairing.name}</h3><p className="muted">{pairing.model} · {pairing.serial_number}</p><span className="status unknown">čeká na potvrzení</span></div><div className="pairing-actions"><button className="primary" onClick={() => confirmPairing(pairing)}>Potvrdit PINem</button><button className="danger" onClick={() => rejectPairing(pairing)}>Odmítnout</button></div></article>)}</section>}
+    {activeView === "device-management" && user.role === "admin" && <section className="card device-management-card"><div className="section-heading"><div><p className="eyebrow">PŘIPOJENÉ HEADSETY</p><h2>Správa zařízení</h2></div><span>{devices.length} zařízení</span></div>{devices.length === 0 ? <div className="empty"><p>Zatím není připojené žádné zařízení.</p><button className="primary" onClick={() => setPairingOpen(true)}>Přidat první zařízení</button></div> : <div className="device-management-list">{devices.map((device) => <article className="device-management-row" key={device.id}><div className="device-management-info"><strong>{device.name}</strong><span>{device.model} · {device.serial_number}</span></div><span className={`status ${device.status}`}>{statusLabels[device.status] || device.status}</span><button className="danger" onClick={() => removeDevice(device)}>Odstranit</button></article>)}</div>}</section>}
+    {activeView === "groups" && groupModalOpen && user.role === "admin" && <section className="card pairing-form-card">
       <div className="section-heading"><div><p className="eyebrow">SKUPINA HEADSETŮ</p><h2>{editingGroupId ? "Upravit skupinu" : "Vytvořit skupinu"}</h2></div><button className="close-button" onClick={() => setGroupModalOpen(false)} aria-label="Zavřít">×</button></div>
       <form className="pairing-form" onSubmit={saveGroup}>
         <label>Název skupiny<input required autoFocus maxLength="120" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Např. Učebna A" /></label>
@@ -358,8 +432,33 @@ function Dashboard({ user, onLogout }) {
         <div className="form-actions"><button type="button" onClick={() => setGroupModalOpen(false)}>Zrušit</button><button className="primary">{editingGroupId ? "Uložit změny" : "Vytvořit skupinu"}</button></div>
       </form>
     </section>}
-    <section className="layout">
-      <section className="card devices-card"><div className="section-heading"><div><h2>{activeGroup ? `Zařízení — ${activeGroup.name}` : "Zařízení"}</h2><span>{visibleDevices.length} z {devices.length} celkem</span></div>{devices.length > 0 && <div className="live-selection-actions">{user.role === "admin" && <button className="secondary" onClick={openNewGroup} disabled={selectedDevices.length === 0}>Vytvořit skupinu ({selectedDevices.length})</button>}<button className="primary pairing-button" onClick={openSelectedApps} disabled={selectedDevices.length === 0}>Aplikace ({selectedDevices.length})</button><button className="icon-button secondary" onClick={loadDevices} aria-label="Obnovit zařízení" title="Obnovit">↻</button><button className="secondary" onClick={toggleAllOnlineSelection} disabled={onlineDevices.length === 0}>{allOnlineSelected ? "Zrušit výběr" : "Vybrat online"}</button><button className="primary" onClick={openSelectedLiveViews} disabled={selectedLiveDeviceIds.length === 0}>Sdílet obrazovku ({selectedLiveDeviceIds.length})</button></div>}</div>{loading ? <p className="muted">Načítám...</p> : visibleDevices.length === 0 ? <div className="empty"><p>{activeGroup ? "Ve skupině zatím není žádné zařízení." : "Zatím není spárován žádný headset."}</p>{!activeGroup && user.role === "admin" && <button className="primary" onClick={() => setPairingOpen(true)}>Párovat první zařízení</button>}</div> : <div className="device-list">{visibleDevices.map((device) => {
+    {activeView === "devices" && <section className="layout">
+      <section className="card devices-card">
+        <div className="section-heading">
+          <div className="device-title">
+            <div><h2>{activeGroup ? `Zařízení — ${activeGroup.name}` : "Zařízení"}</h2><span>{visibleDevices.length} z {devices.length} celkem</span></div>
+            <label className="device-sort">Řadit podle<select value={deviceSort} onChange={(event) => setDeviceSort(event.target.value)}><option value="name">Abecedně</option><option value="id">ID</option><option value="battery">Baterie · nejvyšší</option></select></label>
+          </div>
+          <div className="devices-heading-actions">
+            <button className="secondary" onClick={toggleAllOnlineSelection} disabled={onlineDevices.length === 0}>{allOnlineSelected ? "Odebrat výběr online" : "Vybrat online"}</button>
+            <button className="icon-button secondary" onClick={loadDevices} aria-label="Obnovit zařízení" title="Obnovit">↻</button>
+          </div>
+        </div>
+        {selectedDevices.length > 0 && <div className="bulk-toolbar">
+          <div className="bulk-toolbar-summary" aria-live="polite">
+            <span className="bulk-selection-count">{selectedDevices.length}</span>
+            <div><strong>Vybráno {selectedDevices.length} zařízení</strong><span>{selectedOnlineDevices.length} online · připraveno ke sdílení</span></div>
+          </div>
+          <div className="bulk-toolbar-actions">
+            {user.role === "admin" && <button className="secondary" onClick={() => { setActiveView("groups"); openNewGroup(); }}>Vytvořit skupinu</button>}
+            <button className="secondary" onClick={() => restartDevices(selectedDevices)}>Restartovat</button>
+            <button className="live-button" disabled={selectedOnlineDevices.length === 0} onClick={openSelectedLiveViews}>Headset <span className="direction-arrow" aria-hidden="true">→</span> Web ({selectedOnlineDevices.length})</button>
+            <button className="web-share-button" disabled={selectedOnlineDevices.length === 0} onClick={() => setWebShareDevices(selectedOnlineDevices)}>Web <span className="direction-arrow" aria-hidden="true">→</span> Headset ({selectedOnlineDevices.length})</button>
+            <button className="secondary" onClick={openSelectedApps}>Spustit aplikaci</button>
+            <button className="clear-selection" onClick={() => setSelectedLiveDeviceIds([])}>Zrušit výběr</button>
+          </div>
+        </div>}
+        {loading ? <p className="muted">Načítám...</p> : visibleDevices.length === 0 ? <div className="empty"><p>{activeGroup ? "Ve skupině zatím není žádné zařízení." : "Zatím není spárován žádný headset."}{!activeGroup && user.role === "admin" && <> Přidání najdete v nabídce Správa.</>}</p></div> : <div className="device-list">{sortedVisibleDevices.map((device) => {
         const isLive = liveDevices.some((liveDevice) => liveDevice.id === device.id);
         const isSelected = selectedLiveDeviceIds.includes(device.id);
         const isExpanded = expandedDeviceIds.includes(device.id);
@@ -390,15 +489,14 @@ function Dashboard({ user, onLogout }) {
               </div>
             </div>
             <div className="actions">
-              <button className="live-button" disabled={device.status !== "online" || isLive} onClick={() => openLiveView(device)} aria-label={`Sdílet obrazovku headsetu ${device.name}`} title="Sdílet obrazovku headsetu do webu">{isLive ? "Sdílím headset" : "Headset → web"}</button>
-              <button className="web-share-button" disabled={device.status !== "online"} onClick={() => openWebShare(device)} title="Sdílet obrazovku webu do headsetu">Web → headset</button>
+              <button className="live-button" disabled={device.status !== "online" || isLive} onClick={() => openLiveView(device)} aria-label={`Sdílet obrazovku headsetu ${device.name}`} title="Sdílet obrazovku headsetu do webu">{isLive ? "Sdílím headset" : <>Headset <span className="direction-arrow" aria-hidden="true">→</span> web</>}</button>
+              <button className="web-share-button" disabled={device.status !== "online"} onClick={() => openWebShare(device)} title="Sdílet obrazovku webu do headsetu">Web <span className="direction-arrow" aria-hidden="true">→</span> headset</button>
               <InstalledAppsButton apps={device.installed_apps || []} onClick={() => setAppsDevice(device)} />
               <button onClick={() => sendCommand(device, "restart")}>Restart</button>
               {updateAvailable && <button className="primary" disabled={device.status !== "online"} onClick={() => sendCommand(device, "update")}>Aktualizovat · {latestUpdate.version}</button>}
               <button onClick={() => toggleDeviceLock(device)}>{lockedDeviceIds.includes(device.id) ? "Odemknout" : "Uzamknout"}</button>
-              {user.role === "admin" && <button className="danger" onClick={() => removeDevice(device)}>Odstranit</button>}
               <button className="details-toggle" onClick={() => toggleDeviceDetails(device.id)} aria-expanded={isExpanded} aria-label={`${isExpanded ? "Skrýt" : "Zobrazit"} podrobnosti zařízení ${device.name}`}>
-                <span aria-hidden="true">{isExpanded ? "⌃" : "⌄"}</span>
+                <svg className={`details-chevron ${isExpanded ? "expanded" : ""}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg>
               </button>
             </div>
           </div>
@@ -408,14 +506,15 @@ function Dashboard({ user, onLogout }) {
             {device.last_seen_at && <p className="last-seen">Poslední kontakt: {new Date(device.last_seen_at).toLocaleString("cs-CZ")}</p>}
           </div>}
         </article>;
-      })}</div>}</section>
-    </section>
-    {groups.length > 0 && <section className="card device-groups-card">
-      <div className="section-heading"><div><p className="eyebrow">SKUPINY HEADSETŮ</p><h2>Skupiny</h2></div><button className={activeGroupId ? "secondary" : "primary"} onClick={() => setActiveGroupId(null)}>Všechny</button></div>
+        })}</div>}</section>
+    </section>}
+    {activeView === "groups" && <section className="card device-groups-card">
+        <div className="section-heading"><div><p className="eyebrow">SKUPINY HEADSETŮ</p><h2>Skupiny</h2></div><div className="group-heading-actions"><button className="secondary" onClick={() => { setActiveGroupId(null); setActiveView("devices"); }}>Všechna zařízení</button>{user.role === "admin" && <button className="primary" onClick={openNewGroup}>Vytvořit skupinu</button>}</div></div>
+        {groups.length === 0 ? <div className="empty"><p>Zatím nemáte vytvořenou žádnou skupinu zařízení.</p></div> :
       <div className="group-list">{groups.map((group) => {
         const groupOnlineCount = devices.filter((device) => group.device_ids.includes(device.id) && device.status === "online").length;
         return <article className={`group-row ${activeGroupId === group.id ? "active" : ""}`} key={group.id}>
-          <button className="group-select" onClick={() => setActiveGroupId((current) => current === group.id ? null : group.id)}><strong>{group.name}</strong><span>{group.device_ids.length} zařízení · {groupOnlineCount} online</span></button>
+          <button className="group-select" onClick={() => { setActiveGroupId((current) => current === group.id ? null : group.id); setActiveView("devices"); }}><strong>{group.name}</strong><span>{group.device_ids.length} zařízení · {groupOnlineCount} online</span></button>
           <div className="group-actions">
             <button className="live-button" disabled={groupOnlineCount === 0} onClick={() => watchGroup(group)} aria-label={`Sdílet obrazovky skupiny ${group.name}`} title="Sdílet obrazovky online headsetů">Sdílet obrazovky ({groupOnlineCount})</button>
             <button onClick={() => sendGroupCommand(group, "restart")}>Restart</button>
@@ -425,10 +524,18 @@ function Dashboard({ user, onLogout }) {
             {user.role === "admin" && <button className="danger" onClick={() => removeGroup(group)}>Odstranit</button>}
           </div>
         </article>;
-      })}</div>
+      })}</div>}
     </section>}
-    {liveDevices.length > 0 && <LiveViewGallery devices={liveDevices} onClose={closeLiveView} onCloseAll={() => setLiveDevices([])} />}
-    {webShareDevice && <WebShareToHeadset device={webShareDevice} onClose={() => setWebShareDevice(null)} />}
+    {liveDevices.length > 0 && <LiveViewGallery
+      devices={liveDevices}
+      onClose={closeLiveView}
+      onCloseAll={() => setLiveDevices([])}
+      onRestartAll={() => restartDevices(liveDevices)}
+      onOpenApps={() => setAppsDevices(liveDevices)}
+      onLockAll={() => lockDevices(liveDevices)}
+      onShareToHeadsets={() => setWebShareDevices(liveDevices.filter((device) => device.status === "online"))}
+    />}
+    {webShareDevices && <WebShareToHeadset devices={webShareDevices} onClose={() => setWebShareDevices(null)} />}
     {appsDevice && <InstalledAppsModal device={appsDevice} onClose={() => setAppsDevice(null)} onLaunch={(app) => launchApp(appsDevice, app)} />}
     {appsDevices && <CommonInstalledAppsModal devices={appsDevices} onClose={() => setAppsDevices(null)} onLaunch={launchAppOnSelectedDevices} />}
     </>}
@@ -524,82 +631,178 @@ function UserManagement({ setMessage }) {
   </>;
 }
 
-function LiveViewGallery({ devices, onClose, onCloseAll }) {
-  return <div className="live-backdrop"><section className="live-modal"><div className="section-heading"><div><p className="eyebrow">ŽIVÉ PŘENOSY</p><h2>{devices.length} {devices.length === 1 ? "headset" : "headsety"} současně</h2></div><button className="close-button" onClick={onCloseAll} aria-label="Zavřít všechny přenosy">×</button></div><div className="live-grid">{devices.map((device) => <LiveView key={device.id} device={device} onClose={() => onClose(device.id)} />)}</div></section></div>;
+function FullscreenIcon({ isFullscreen }) {
+  const path = isFullscreen
+    ? "M8 3v5H3 M16 3v5h5 M21 16h-5v5 M8 21v-5H3"
+    : "M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6";
+  return <svg className="fullscreen-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d={path} /></svg>;
 }
 
-function WebShareToHeadset({ device, onClose }) {
-  const [state, setState] = useState("Klikněte na tlačítko a vyberte obrazovku, okno nebo kartu.");
-  const [sharing, setSharing] = useState(false);
-  const socketRef = useRef(null);
-  const peerRef = useRef(null);
-  const streamRef = useRef(null);
+function LiveViewGallery({ devices, onClose, onCloseAll, onRestartAll, onOpenApps, onLockAll, onShareToHeadsets }) {
+  const galleryRef = useRef(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState("");
 
   useEffect(() => {
+    const handleFullscreenChange = () => setIsFullscreen(document.fullscreenElement === galleryRef.current);
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      setFullscreenError("");
+      if (document.fullscreenElement === galleryRef.current) {
+        await document.exitFullscreen();
+      } else if (galleryRef.current?.requestFullscreen) {
+        await galleryRef.current.requestFullscreen();
+      } else {
+        setFullscreenError("Celou galerii tento prohlížeč nepodporuje.");
+      }
+    } catch (error) {
+      console.error("Gallery fullscreen failed", error);
+      setFullscreenError("Galerii se nepodařilo zobrazit na celou obrazovku.");
+    }
+  };
+
+  const onlineDevices = devices.filter((device) => device.status === "online");
+
+  return <div className="live-backdrop"><section className="live-modal live-gallery-modal" ref={galleryRef}>
+    <div className="section-heading">
+      <div><p className="eyebrow">ŽIVÉ PŘENOSY</p><h2>{devices.length} {devices.length === 1 ? "headset" : "headsety"} současně</h2></div>
+      <div className="gallery-bulk-actions">
+        <button className="secondary" onClick={onRestartAll}>Restartovat</button>
+        <button className="secondary" onClick={onOpenApps}>Spustit aplikaci</button>
+        <button className="secondary" onClick={onLockAll}>Uzamknout</button>
+        <button className="web-share-button" disabled={onlineDevices.length === 0} onClick={onShareToHeadsets}>Web <span className="direction-arrow" aria-hidden="true">→</span> Headset</button>
+        <button className="icon-button secondary fullscreen-button" onClick={toggleFullscreen} aria-label={isFullscreen ? "Ukončit celou obrazovku galerie" : "Zobrazit celou galerii na celou obrazovku"} title={isFullscreen ? "Ukončit celou obrazovku" : "Celá galerie na celou obrazovku"}><FullscreenIcon isFullscreen={isFullscreen} /></button>
+        <button className="secondary" onClick={onCloseAll}>Zavřít všechny</button>
+      </div>
+    </div>
+    {fullscreenError && <p className="notice error-notice">{fullscreenError}</p>}
+    <div className="live-grid">{devices.map((device) => <LiveView key={device.id} device={device} onClose={() => onClose(device.id)} />)}</div>
+  </section></div>;
+}
+
+function WebShareToHeadset({ devices, onClose }) {
+  const [state, setState] = useState("Vyberte obrazovku, která se bude sdílet do vybraných headsetů.");
+  const [deviceStates, setDeviceStates] = useState(() => Object.fromEntries(devices.map((device) => [device.id, "Čeká na výběr obrazovky"])));
+  const [sharing, setSharing] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const connectionsRef = useRef([]);
+  const streamRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       streamRef.current?.getTracks().forEach((track) => track.stop());
-      if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify({ type: "hangup", direction: "web_to_headset" }));
-      socketRef.current?.close();
-      peerRef.current?.close();
+      connectionsRef.current.forEach(({ peer, socket }) => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "hangup", direction: "web_to_headset" }));
+        socket.close();
+        peer.close();
+      });
     };
   }, []);
+
+  const updateDeviceState = (deviceId, message) => {
+    if (mountedRef.current) setDeviceStates((current) => ({ ...current, [deviceId]: message }));
+  };
 
   const startSharing = async () => {
     try {
       if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("Tento prohlížeč nepodporuje sdílení obrazovky.");
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
-      stream.getVideoTracks()[0]?.addEventListener("ended", onClose);
+      stream.getVideoTracks()[0]?.addEventListener("ended", onClose, { once: true });
       const configResponse = await fetch("/api/webrtc/config");
       if (!configResponse.ok) throw new Error("Konfiguraci WebRTC se nepodařilo načíst.");
       const { ice_servers: iceServers } = await configResponse.json();
-      const peer = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 10 });
-      peerRef.current = peer;
-      stream.getTracks().forEach((track) => peer.addTrack(track, stream));
-      const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/webrtc/${encodeURIComponent(device.serial_number)}`);
-      socketRef.current = socket;
-      let remoteDescriptionSet = false;
-      const pendingCandidates = [];
-      peer.onicecandidate = (event) => {
-        if (event.candidate && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "candidate", direction: "web_to_headset", candidate: event.candidate.toJSON() }));
-      };
-      peer.onconnectionstatechange = () => {
-        if (peer.connectionState === "connected") setState("Web se sdílí do headsetu");
-        if (peer.connectionState === "failed") setState("Spojení webu s headsetem selhalo.");
-      };
-      socket.onopen = async () => {
-        socket.send(JSON.stringify({ type: "viewer", direction: "web_to_headset" }));
-        const offer = await peer.createOffer();
-        await peer.setLocalDescription(offer);
-        socket.send(JSON.stringify({ type: "offer", direction: "web_to_headset", sdp: offer.sdp }));
-        setState("Čekám na připojení headsetu…");
-      };
-      socket.onmessage = async ({ data }) => {
-        const message = JSON.parse(data);
-        if (message.direction !== "web_to_headset") return;
-        if (message.type === "answer") {
-          await peer.setRemoteDescription({ type: "answer", sdp: message.sdp });
-          remoteDescriptionSet = true;
-          while (pendingCandidates.length > 0) await peer.addIceCandidate(pendingCandidates.shift());
-        } else if (message.type === "candidate" && message.candidate) {
-          if (remoteDescriptionSet) await peer.addIceCandidate(message.candidate);
-          else pendingCandidates.push(message.candidate);
-        } else if (message.type === "error") {
-          setState(message.message || "Headset odmítl sdílení.");
+      if (!mountedRef.current) return;
+      setState("Navazuji spojení s vybranými headsety…");
+      const connectionResults = await Promise.all(devices.map(async (device) => {
+        let peer;
+        let socket;
+        try {
+          peer = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 10 });
+          socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/webrtc/${encodeURIComponent(device.serial_number)}`);
+          connectionsRef.current.push({ peer, socket });
+          stream.getTracks().forEach((track) => peer.addTrack(track, stream));
+          let remoteDescriptionSet = false;
+          const pendingCandidates = [];
+          peer.onicecandidate = (event) => {
+            if (event.candidate && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "candidate", direction: "web_to_headset", candidate: event.candidate.toJSON() }));
+          };
+          peer.onconnectionstatechange = () => {
+            if (peer.connectionState === "connected") updateDeviceState(device.id, "Přijímá sdílenou obrazovku");
+            if (peer.connectionState === "failed") updateDeviceState(device.id, "Spojení selhalo");
+          };
+          socket.onopen = async () => {
+            try {
+              socket.send(JSON.stringify({ type: "viewer", direction: "web_to_headset" }));
+              const offer = await peer.createOffer();
+              await peer.setLocalDescription(offer);
+              socket.send(JSON.stringify({ type: "offer", direction: "web_to_headset", sdp: offer.sdp }));
+              updateDeviceState(device.id, "Čeká se na připojení headsetu…");
+            } catch (error) {
+              updateDeviceState(device.id, `Zahájení selhalo: ${error.message}`);
+            }
+          };
+          socket.onmessage = async ({ data }) => {
+            try {
+              const message = JSON.parse(data);
+              if (message.direction !== "web_to_headset") return;
+              if (message.type === "answer") {
+                await peer.setRemoteDescription({ type: "answer", sdp: message.sdp });
+                remoteDescriptionSet = true;
+                while (pendingCandidates.length > 0) await peer.addIceCandidate(pendingCandidates.shift());
+              } else if (message.type === "candidate" && message.candidate) {
+                if (remoteDescriptionSet) await peer.addIceCandidate(message.candidate);
+                else pendingCandidates.push(message.candidate);
+              } else if (message.type === "error") {
+                updateDeviceState(device.id, message.message || "Headset odmítl sdílení");
+              }
+            } catch (error) {
+              updateDeviceState(device.id, `Signalizace selhala: ${error.message}`);
+            }
+          };
+          socket.onerror = () => updateDeviceState(device.id, "Signalizace není dostupná");
+          socket.onclose = () => updateDeviceState(device.id, "Signalizace byla ukončena");
+          updateDeviceState(device.id, "Připojuji…");
+          return true;
+        } catch (error) {
+          updateDeviceState(device.id, `Připojení selhalo: ${error.message}`);
+          socket?.close();
+          peer?.close();
+          return false;
         }
-      };
-      socket.onerror = () => setState("Signalizace webu není dostupná.");
-      setSharing(true);
+      }));
+      if (connectionResults.some(Boolean)) {
+        if (mountedRef.current) setSharing(true);
+      } else {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        if (mountedRef.current) setState("K vybraným headsetům se nepodařilo připojit.");
+      }
     } catch (error) {
       streamRef.current?.getTracks().forEach((track) => track.stop());
-      setState(error.message);
+      streamRef.current = null;
+      if (mountedRef.current) setState(error.message);
+    } finally {
+      if (mountedRef.current) setStarting(false);
     }
   };
 
   return <div className="live-backdrop"><section className="live-modal web-share-modal">
-    <div className="section-heading"><div><p className="eyebrow">WEB → HEADSET</p><h2>{device.name}</h2></div><button className="close-button" onClick={onClose} aria-label="Ukončit sdílení">×</button></div>
+    <div className="section-heading"><div><p className="eyebrow">WEB → HEADSET</p><h2>{devices.length === 1 ? devices[0].name : `Sdílení do ${devices.length} headsetů`}</h2></div><button className="close-button" onClick={onClose} aria-label="Ukončit sdílení">×</button></div>
     <p className="muted">{state}</p>
-    {!sharing && <button className="primary" onClick={startSharing}>Vybrat obrazovku</button>}
+    <div className="web-share-device-list">{devices.map((device) => <div className="web-share-device" key={device.id}><strong>{device.name}</strong><span>{deviceStates[device.id]}</span></div>)}</div>
+    {!sharing && <button className="primary" disabled={starting} onClick={() => { setStarting(true); startSharing(); }}>{starting ? "Připravuji sdílení…" : "Vybrat obrazovku"}</button>}
     {sharing && <button className="secondary" onClick={onClose}>Ukončit sdílení</button>}
   </section></div>;
 }
@@ -677,7 +880,7 @@ function LiveView({ device, onClose }) {
 
   const toggleFullscreen = async () => {
     try {
-      if (document.fullscreenElement) {
+      if (document.fullscreenElement === videoRef.current) {
         await document.exitFullscreen();
       } else if (videoRef.current?.requestFullscreen) {
         await videoRef.current.requestFullscreen();
@@ -779,7 +982,7 @@ function LiveView({ device, onClose }) {
     };
   }, [device.id]);
 
-  return <article className="live-card"><div className="live-card-heading"><h3>{device.name}</h3><div className="live-actions"><button className="secondary" onClick={toggleFullscreen}>{isFullscreen ? "Ukončit celou obrazovku" : "Celá obrazovka"}</button><button className="close-button" onClick={onClose} aria-label={`Zavřít přenos ${device.name}`}>×</button></div></div><video ref={videoRef} autoPlay muted playsInline controls={false} onError={() => setConnectionState("Prohlížeč nedokázal přehrát obraz")} /><p className="muted">{connectionState}</p></article>;
+  return <article className="live-card"><div className="live-card-heading"><h3>{device.name}</h3><div className="live-actions"><button className="icon-button secondary fullscreen-button" onClick={toggleFullscreen} aria-label={isFullscreen ? `Ukončit celou obrazovku přenosu ${device.name}` : `Zobrazit přenos ${device.name} na celou obrazovku`} title={isFullscreen ? "Ukončit celou obrazovku" : "Celá obrazovka"}><FullscreenIcon isFullscreen={isFullscreen} /></button><button className="close-button" onClick={onClose} aria-label={`Zavřít přenos ${device.name}`}>×</button></div></div><video ref={videoRef} autoPlay muted playsInline controls={false} onError={() => setConnectionState("Prohlížeč nedokázal přehrát obraz")} /><p className="muted">{connectionState}</p></article>;
 }
 
 function AuthApp() {
