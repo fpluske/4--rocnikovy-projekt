@@ -103,17 +103,19 @@ class AgentConfigurationReceiver : BroadcastReceiver() {
                     }
                     SecurityPinCrypto.clearFailedAttempts(context)
                 }
-                context.stopService(Intent(context, OrbitAgentService::class.java))
-                context.stopService(Intent(context, ScreenCaptureForegroundService::class.java))
-                preferences.edit()
-                    .remove("paired_backend_url")
-                    .remove("paired_device_id")
-                    .remove("security_pin_ciphertext")
-                    .remove("security_pin_iv")
-                    .remove("pending_backend_url")
-                    .remove("pending_pairing_id")
-                    .apply()
-                setResultCode(Activity.RESULT_OK)
+                val pendingResult = goAsync()
+                Thread {
+                    try {
+                        try {
+                            DeviceDeregistration.request(context)
+                        } finally {
+                            PairingReset.clear(context)
+                            pendingResult.setResultCode(Activity.RESULT_OK)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }.start()
             }
         }
     }

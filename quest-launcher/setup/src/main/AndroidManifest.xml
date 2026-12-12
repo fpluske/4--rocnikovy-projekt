@@ -15,5 +15,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".RemoteResetReceiver"
+            android:exported="true"
+            android:permission="cz.orbit.quest.permission.CONFIGURE_AGENT" />
     </application>
 </manifest>

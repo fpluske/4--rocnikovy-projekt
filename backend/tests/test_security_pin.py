@@ -15,7 +15,7 @@ from sqlalchemy import select
 from app import main
 from app.database import Base, SessionLocal, engine
 from app.models import Device, PairingRequest, PairingStatus, SecurityPinConfig, User, UserRole
-from app.schemas import DeviceHeartbeat, PairingSecurityPinRead, SecurityPinUpdate
+from app.schemas import DeviceDeregister, DeviceHeartbeat, PairingSecurityPinRead, SecurityPinUpdate
 
 
 class SecurityPinTests(unittest.TestCase):
@@ -204,6 +204,105 @@ class SecurityPinTests(unittest.TestCase):
                     label=None,
                 ),
             )
+
+    def test_device_can_deregister_itself_by_decrypting_server_challenge(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        pairing = PairingRequest(
+            name=device.name,
+            serial_number=device.serial_number,
+            model=device.model,
+            nonce="a" * 32,
+            pin_digest=main.pin_digest("a" * 32, "1234"),
+            device_public_key=self.encoded_public_key,
+            status=PairingStatus.confirmed,
+            expires_at=main.utc_now() + timedelta(minutes=5),
+        )
+        self.db.add_all([device, pairing])
+        self.db.flush()
+        pairing.device_id = device.id
+        self.db.commit()
+        challenge = main.get_device_deregistration_challenge(device.id, self.db)
+        nonce = self.private_key.decrypt(
+            base64.b64decode(challenge.encrypted_nonce),
+            padding.OAEP(
+                mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                algorithm=hashes.SHA256(),
+                label=None,
+            ),
+        ).decode("utf-8")
+
+        main.deregister_device(
+            device.id,
+            DeviceDeregister(challenge_token=challenge.challenge_token, nonce=nonce),
+            self.db,
+        )
+
+        self.assertIsNone(self.db.get(Device, device.id))
+
+    def test_device_deregistration_rejects_an_invalid_challenge_response(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        pairing = PairingRequest(
+            name=device.name,
+            serial_number=device.serial_number,
+            model=device.model,
+            nonce="a" * 32,
+            pin_digest=main.pin_digest("a" * 32, "1234"),
+            device_public_key=self.encoded_public_key,
+            status=PairingStatus.confirmed,
+            expires_at=main.utc_now() + timedelta(minutes=5),
+        )
+        self.db.add_all([device, pairing])
+        self.db.flush()
+        pairing.device_id = device.id
+        self.db.commit()
+        challenge = main.get_device_deregistration_challenge(device.id, self.db)
+
+        with self.assertRaises(HTTPException) as error:
+            main.deregister_device(
+                device.id,
+                DeviceDeregister(challenge_token=challenge.challenge_token, nonce="x" * 43),
+                self.db,
+            )
+
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertIsNotNone(self.db.get(Device, device.id))
+
+    def test_device_deregistration_rejects_a_modified_challenge_token(self) -> None:
+        device = Device(name="Quest", serial_number="quest-serial")
+        pairing = PairingRequest(
+            name=device.name,
+            serial_number=device.serial_number,
+            model=device.model,
+            nonce="a" * 32,
+            pin_digest=main.pin_digest("a" * 32, "1234"),
+            device_public_key=self.encoded_public_key,
+            status=PairingStatus.confirmed,
+            expires_at=main.utc_now() + timedelta(minutes=5),
+        )
+        self.db.add_all([device, pairing])
+        self.db.flush()
+        pairing.device_id = device.id
+        self.db.commit()
+        challenge = main.get_device_deregistration_challenge(device.id, self.db)
+        nonce = self.private_key.decrypt(
+            base64.b64decode(challenge.encrypted_nonce),
+            padding.OAEP(
+                mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                algorithm=hashes.SHA256(),
+                label=None,
+            ),
+        ).decode("utf-8")
+        modified_token = ("A" if challenge.challenge_token[0] != "A" else "B") + challenge.challenge_token[1:]
+
+        with self.assertRaises(HTTPException) as error:
+            main.deregister_device(
+                device.id,
+                DeviceDeregister(challenge_token=modified_token, nonce=nonce),
+                self.db,
+            )
+
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertIsNotNone(self.db.get(Device, device.id))
 
 
 if __name__ == "__main__":

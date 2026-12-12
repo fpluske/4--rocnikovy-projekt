@@ -6,7 +6,9 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
@@ -37,6 +39,28 @@ class SetupActivity : Activity() {
     private lateinit var pairButton: Button
     private lateinit var resetButton: Button
     private var resetInFlight = false
+    private var remoteResetReceiverRegistered = false
+
+    private val remoteResetReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            if (intent?.action != RemoteResetReceiver.ACTION_REMOTE_RESET) return
+            preferences.edit()
+                .putBoolean("paired", false)
+                .remove("pairing_id")
+                .remove("device_id")
+                .remove("pairing_nonce")
+                .remove("pairing_pin")
+                .apply()
+            handler.removeCallbacks(pollTask)
+            pairingPin.text = "----"
+            status.text = if (intent.getBooleanExtra("server_removed", false)) {
+                "Zařízení bylo odebráno ze serveru a jeho připojení bylo resetováno."
+            } else {
+                "Připojení bylo resetováno."
+            }
+            updateControls()
+        }
+    }
 
     private val pollTask = object : Runnable {
         override fun run() {
@@ -102,6 +126,19 @@ class SetupActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        val resetFilter = IntentFilter(RemoteResetReceiver.ACTION_REMOTE_RESET)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(
+                remoteResetReceiver,
+                resetFilter,
+                "cz.orbit.quest.permission.CONFIGURE_AGENT",
+                null,
+                Context.RECEIVER_EXPORTED,
+            )
+        } else {
+            registerReceiver(remoteResetReceiver, resetFilter, "cz.orbit.quest.permission.CONFIGURE_AGENT", null)
+        }
+        remoteResetReceiverRegistered = true
         reconfigureAgentIfPaired()
         if (pendingPairingId() != null) {
             handler.removeCallbacks(pollTask)
@@ -111,6 +148,10 @@ class SetupActivity : Activity() {
 
     override fun onStop() {
         handler.removeCallbacks(pollTask)
+        if (remoteResetReceiverRegistered) {
+            unregisterReceiver(remoteResetReceiver)
+            remoteResetReceiverRegistered = false
+        }
         super.onStop()
     }
 

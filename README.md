@@ -98,6 +98,8 @@ nebo později přes autentizovaný Quest agent.
 - `POST /api/auth/logout`
 - `GET /api/users` / `POST /api/users` / `PATCH /api/users/{user_id}` / `DELETE /api/users/{user_id}` – admin
 - `GET /api/devices`
+- `GET /api/devices/{device_id}/deregistration-challenge` – krátkodobá šifrovaná výzva pro vlastní odebrání headsetu
+- `POST /api/devices/{device_id}/deregister` – ověřené vlastní odebrání headsetu
 - `GET /api/updates/latest`
 - `POST /api/devices`
 - `POST /api/devices/heartbeat`
@@ -159,7 +161,12 @@ znovu šifrovaně pomocí AES-GCM. Při heartbeatu se zašifrovaně doručí i n
 hodnota po změně v administraci. Tlačítko **Resetovat připojení** v Orbit Setup
 i tlačítko **Reset** v Orbit Agentu vyžádají PIN před smazáním připojení; po
 pěti chybných pokusech reset na 15 minut zablokují.
-Párování vyžaduje HTTPS; na nezabezpečené HTTP URL agent PIN nestáhne ani
+Při místním resetu headset požádá server o odebrání zařízení; selhání této
+žádosti nebrání lokálnímu resetu. Odebrání zařízení ve webové administraci se
+headset dozví při nejbližším heartbeatu a bez dalšího PINu vymaže párování v
+Orbit Agentu i Orbit Setupu.
+Vlastní odebrání ověřuje držení soukromého klíče headsetu a vyžaduje HTTPS.
+Párování také vyžaduje HTTPS; na nezabezpečené HTTP URL agent PIN nestáhne ani
 neodešle veřejný šifrovací klíč.
 Headset spárovaný starší verzí agenta může použít tlačítko **Aktivovat
 bezpečnostní PIN** (nebo **Obnovit zabezpečené párování**). Agent zobrazí nový

@@ -143,6 +143,23 @@ class MainActivity : Activity() {
     private var remoteDescriptionReady = false
     private var stoppingCapture = false
     private var screenCaptureServiceReady = false
+    private var remoteResetReceiverRegistered = false
+    private val remoteResetReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            if (intent?.action != PairingReset.ACTION_REMOTE_RESET) return
+            stopWebToHeadset()
+            signalingSocket?.close(1000, "Pairing reset")
+            signalingSocket = null
+            stopScreenShare()
+            pairingPinText.text = "----"
+            status.text = if (intent.getBooleanExtra("server_removed", false)) {
+                "Stav: zařízení bylo odebráno ze serveru."
+            } else {
+                "Stav: připojení bylo resetováno."
+            }
+            updatePairingControls()
+        }
+    }
     private var peerFactory: PeerConnectionFactory? = null
     private var screenCapturePromptInFlight = false
     private var webToHeadsetPeerConnection: PeerConnection? = null
@@ -303,6 +320,13 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        val resetFilter = IntentFilter(PairingReset.ACTION_REMOTE_RESET)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(remoteResetReceiver, resetFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(remoteResetReceiver, resetFilter)
+        }
+        remoteResetReceiverRegistered = true
         when {
             isPaired() -> {
                 startAgentService()
@@ -332,6 +356,10 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         pairingHandler.removeCallbacks(pairingPollTask)
+        if (remoteResetReceiverRegistered) {
+            unregisterReceiver(remoteResetReceiver)
+            remoteResetReceiverRegistered = false
+        }
         super.onStop()
     }
 
@@ -941,6 +969,17 @@ class MainActivity : Activity() {
     }
 
     private fun resetPairing() {
+        status.text = "Stav: odpojuji headset ze serveru..."
+        Thread {
+            try {
+                DeviceDeregistration.request(this)
+            } finally {
+                runOnUiThread { finishPairingReset() }
+            }
+        }.start()
+    }
+
+    private fun finishPairingReset() {
         stopService(Intent(this, OrbitAgentService::class.java))
         pairingHandler.removeCallbacks(pairingPollTask)
         signalingSocket?.close(1000, "Pairing reset")
@@ -958,6 +997,7 @@ class MainActivity : Activity() {
             .putString(PAIRING_PIN, pairingPin)
             .putString(PAIRING_NONCE, nonce)
             .apply()
+        PairingReset.notifySetup(this)
         pairingPinText.text = pairingPin
         status.text = "Stav: připravuji nové párování..."
         updatePairingControls()

@@ -307,7 +307,7 @@ function Dashboard({ user, onLogout }) {
       setSelectedLiveDeviceIds((current) => current.filter((id) => id !== device.id));
       setExpandedDeviceIds((current) => current.filter((id) => id !== device.id));
       setLockedDeviceIds((current) => current.filter((id) => id !== device.id));
-      setMessage("Zařízení bylo odstraněno.");
+      setMessage("Zařízení bylo odstraněno. Připojený headset se odpojí při nejbližším heartbeatu.");
       await loadDevices();
     } catch (error) { setMessage(error.message, "error"); }
   };

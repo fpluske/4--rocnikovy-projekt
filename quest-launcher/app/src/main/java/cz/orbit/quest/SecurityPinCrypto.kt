@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -18,7 +19,8 @@ import javax.crypto.spec.PSource
 
 object SecurityPinCrypto {
     private const val KEYSTORE = "AndroidKeyStore"
-    private const val RSA_KEY_ALIAS = "orbit_security_pin_rsa"
+    private const val RSA_KEY_ALIAS = "orbit_security_pin_rsa_v2"
+    private const val LEGACY_RSA_KEY_ALIAS = "orbit_security_pin_rsa"
     private const val AES_KEY_ALIAS = "orbit_security_pin_aes"
     private const val PIN_CIPHERTEXT = "security_pin_ciphertext"
     private const val PIN_IV = "security_pin_iv"
@@ -29,8 +31,15 @@ object SecurityPinCrypto {
 
     fun publicKey(): String {
         val keyStore = keyStore()
-        val publicKey = keyStore.getCertificate(RSA_KEY_ALIAS)?.publicKey ?: generateRsaKeyPair()
+        val publicKey = keyStore.getCertificate(RSA_KEY_ALIAS)?.publicKey ?: generateRsaKeyPair().public
         return Base64.encodeToString(publicKey.encoded, Base64.NO_WRAP)
+    }
+
+    fun decryptChallenge(encryptedNonce: String): String {
+        val nonce = decryptWithDeviceKey(Base64.decode(encryptedNonce, Base64.DEFAULT))
+            .toString(Charsets.UTF_8)
+        require(nonce.matches(Regex("[A-Za-z0-9_-]{32,64}"))) { "Server poslal neplatnou výzvu." }
+        return nonce
     }
 
     fun hasPin(context: Context): Boolean {
@@ -39,21 +48,7 @@ object SecurityPinCrypto {
     }
 
     fun storeEncryptedPin(context: Context, encryptedPin: String) {
-        val keyStore = keyStore()
-        val privateKey = keyStore.getKey(RSA_KEY_ALIAS, null) as? PrivateKey
-            ?: throw IllegalStateException("Klíč headsetu pro dešifrování PINu chybí.")
-        val rsaCipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-        rsaCipher.init(
-            Cipher.DECRYPT_MODE,
-            privateKey,
-            OAEPParameterSpec(
-                "SHA-256",
-                "MGF1",
-                MGF1ParameterSpec.SHA256,
-                PSource.PSpecified.DEFAULT,
-            ),
-        )
-        val pin = rsaCipher.doFinal(Base64.decode(encryptedPin, Base64.DEFAULT)).toString(Charsets.UTF_8)
+        val pin = decryptWithDeviceKey(Base64.decode(encryptedPin, Base64.DEFAULT)).toString(Charsets.UTF_8)
         require(pin.matches(Regex("\\d{6}"))) { "Server poslal neplatný bezpečnostní PIN." }
         val preferences = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
         if (preferences.contains(PIN_CIPHERTEXT) && readPin(context) == pin) return
@@ -111,19 +106,45 @@ object SecurityPinCrypto {
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    private fun generateRsaKeyPair(): PublicKey {
+    private fun decryptWithDeviceKey(ciphertext: ByteArray): ByteArray {
+        val keyStore = keyStore()
+        var decryptionError: GeneralSecurityException? = null
+        return listOf(RSA_KEY_ALIAS, LEGACY_RSA_KEY_ALIAS).firstNotNullOfOrNull { alias ->
+            val privateKey = keyStore.getKey(alias, null) as? PrivateKey ?: return@firstNotNullOfOrNull null
+            try {
+                val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    privateKey,
+                    OAEPParameterSpec(
+                        "SHA-256",
+                        "MGF1",
+                        MGF1ParameterSpec.SHA256,
+                        PSource.PSpecified.DEFAULT,
+                    ),
+                )
+                cipher.doFinal(ciphertext)
+            } catch (error: GeneralSecurityException) {
+                decryptionError = error
+                null
+            }
+        } ?: throw (decryptionError ?: IllegalStateException("Klíč headsetu pro dešifrování chybí."))
+    }
+
+    private fun generateRsaKeyPair(): java.security.KeyPair {
         val generator = KeyPairGenerator.getInstance("RSA", KEYSTORE)
         generator.initialize(
             KeyGenParameterSpec.Builder(
                 RSA_KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                KeyProperties.PURPOSE_ENCRYPT or
+                    KeyProperties.PURPOSE_DECRYPT,
             )
                 .setKeySize(2048)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .build(),
         )
-        return generator.generateKeyPair().public
+        return generator.generateKeyPair()
     }
 
     private fun getOrCreateAesKey(): SecretKey {

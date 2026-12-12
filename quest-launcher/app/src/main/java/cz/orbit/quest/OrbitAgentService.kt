@@ -200,7 +200,14 @@ class OrbitAgentService : Service() {
                         .put("installed_apps", readInstalledApps())
                     it.write(heartbeat.toString().toByteArray())
                 }
-                if (connection.responseCode !in 200..299) throw IOException("HTTP ${connection.responseCode}")
+                val responseCode = connection.responseCode
+                if (responseCode == 404) {
+                    connection.disconnect()
+                    PairingReset.clear(this@OrbitAgentService, serverRemoved = true)
+                    stopSelf()
+                    return@Thread
+                }
+                if (responseCode !in 200..299) throw IOException("HTTP $responseCode")
                 val response = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
                 if (baseUrl.startsWith("https://", ignoreCase = true)) {
                     response.optString("security_pin_ciphertext")

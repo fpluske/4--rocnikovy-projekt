@@ -137,6 +137,16 @@ class DeviceHeartbeatRead(DeviceRead):
     security_pin_ciphertext: str | None = None
 
 
+class DeviceDeregister(BaseModel):
+    challenge_token: str = Field(min_length=1, max_length=2048)
+    nonce: str = Field(min_length=16, max_length=128)
+
+
+class DeviceDeregistrationChallengeRead(BaseModel):
+    challenge_token: str
+    encrypted_nonce: str
+
+
 class UpdatePackageRead(BaseModel):
     id: str
     version: str

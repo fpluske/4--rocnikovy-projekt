@@ -43,7 +43,8 @@ from .schemas import (
     CommandUpdate,
     CommandCreate, CommandRead, DeviceCreate, DeviceHeartbeat, DeviceRead, EventRead, HealthRead,
     PairingConfirm, PairingDiscovery, PairingRead, UpdatePackageRead, DeviceGroupCreate, DeviceGroupRead,
-    DeviceHeartbeatRead, PairingSecurityPinRead, SecurityPinRead, SecurityPinUpdate,
+    DeviceDeregister, DeviceDeregistrationChallengeRead, DeviceHeartbeatRead, PairingSecurityPinRead,
+    SecurityPinRead, SecurityPinUpdate,
 )
 
 Base.metadata.create_all(bind=engine)
@@ -389,6 +390,41 @@ def encrypt_pin_for_device(pin: str, encoded_key: str) -> str:
     return base64.b64encode(encrypted_pin).decode("ascii")
 
 
+def create_device_deregistration_challenge(device_id: str, serial_number: str) -> tuple[str, str]:
+    nonce = secrets.token_urlsafe(32)
+    payload = {
+        "device_id": device_id,
+        "serial_number": serial_number,
+        "nonce": nonce,
+        "expires_at": int((utc_now() + timedelta(minutes=2)).timestamp()),
+    }
+    encoded_payload = _encoded(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signature = hmac.new(
+        settings.auth_secret.encode("utf-8"),
+        encoded_payload.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{encoded_payload}.{_encoded(signature)}", nonce
+
+
+def decode_device_deregistration_challenge(token: str) -> dict:
+    try:
+        encoded_payload, encoded_signature = token.split(".", 1)
+        expected = hmac.new(
+            settings.auth_secret.encode("utf-8"),
+            encoded_payload.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+        if not hmac.compare_digest(_decoded(encoded_signature), expected):
+            raise ValueError("Invalid challenge signature.")
+        payload = json.loads(_decoded(encoded_payload))
+        if payload.get("expires_at", 0) < int(utc_now().timestamp()):
+            raise ValueError("Expired challenge.")
+        return payload
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=403, detail="Ověření odebrání zařízení vypršelo nebo není platné.") from None
+
+
 def read_directory_config(config: DirectoryAuthConfig | None) -> DirectoryAuthConfigRead:
     if config is None:
         return DirectoryAuthConfigRead(
@@ -492,6 +528,14 @@ async def require_authentication(request: Request, call_next):
             and path_parts[3] == "commands"
         )
     )
+    public_agent_deregistration = (
+        len(path_parts) == 4
+        and path_parts[0:2] == ["api", "devices"]
+        and (
+            request.method == "POST" and path_parts[3] == "deregister"
+            or request.method == "GET" and path_parts[3] == "deregistration-challenge"
+        )
+    )
     public_agent_update_download = (
         request.method == "GET"
         and len(path_parts) == 4
@@ -504,6 +548,7 @@ async def require_authentication(request: Request, call_next):
         or path in PUBLIC_API_PATHS
         or public_pairing_status
         or public_agent_command
+        or public_agent_deregistration
         or public_agent_update_download
     ):
         return await call_next(request)
@@ -1214,6 +1259,71 @@ def delete_device(device_id: str, request: Request, db: Session = Depends(get_db
         raise HTTPException(status_code=404, detail="Zařízení nebylo nalezeno.")
     db.delete(device)
     db.commit()
+
+
+@app.post(
+    "/api/devices/{device_id}/deregister",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["devices"],
+)
+def deregister_device(
+    device_id: str,
+    data: DeviceDeregister,
+    db: Session = Depends(get_db),
+) -> None:
+    device = db.get(Device, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Zařízení nebylo nalezeno.")
+    challenge = decode_device_deregistration_challenge(data.challenge_token)
+    if (
+        challenge.get("device_id") != device.id
+        or challenge.get("serial_number") != device.serial_number
+        or not hmac.compare_digest(str(challenge.get("nonce", "")), data.nonce)
+    ):
+        raise HTTPException(status_code=403, detail="Ověření odebrání zařízení není platné.")
+    pairing = db.scalar(
+        select(PairingRequest)
+        .where(
+            PairingRequest.device_id == device.id,
+            PairingRequest.status == PairingStatus.confirmed,
+            PairingRequest.device_public_key.is_not(None),
+        )
+        .order_by(desc(PairingRequest.confirmed_at))
+    )
+    if pairing is None:
+        raise HTTPException(status_code=403, detail="Zařízení nemá ověřený párovací klíč.")
+    db.delete(device)
+    db.commit()
+
+
+@app.get(
+    "/api/devices/{device_id}/deregistration-challenge",
+    response_model=DeviceDeregistrationChallengeRead,
+    tags=["devices"],
+)
+def get_device_deregistration_challenge(
+    device_id: str,
+    db: Session = Depends(get_db),
+) -> DeviceDeregistrationChallengeRead:
+    device = db.get(Device, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Zařízení nebylo nalezeno.")
+    pairing = db.scalar(
+        select(PairingRequest)
+        .where(
+            PairingRequest.device_id == device.id,
+            PairingRequest.status == PairingStatus.confirmed,
+            PairingRequest.device_public_key.is_not(None),
+        )
+        .order_by(desc(PairingRequest.confirmed_at))
+    )
+    if pairing is None:
+        raise HTTPException(status_code=403, detail="Zařízení nemá ověřený párovací klíč.")
+    challenge_token, nonce = create_device_deregistration_challenge(device.id, device.serial_number)
+    return DeviceDeregistrationChallengeRead(
+        challenge_token=challenge_token,
+        encrypted_nonce=encrypt_pin_for_device(nonce, pairing.device_public_key),
+    )
 
 
 @app.get("/api/devices/{device_id}/commands", response_model=list[CommandRead], tags=["commands"])
