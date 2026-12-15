@@ -1,0 +1,73 @@
+\documentclass[a4paper,12pt,oneside]{report}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[czech]{babel}
+\usepackage{hyperref}
+
+\title{Orbit Quest Management\\[0.5em]\large František Pluške}
+\author{}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\chapter{Úvod}
+Kapitola představí účel projektu Orbit Quest Management a problém, který řeší:
+centralizovanou správu headsetů Meta Quest. Stručně vymezí rozsah prototypu,
+jeho hlavní uživatele a cíle dokumentace.
+
+\chapter{Požadavky a uživatelské scénáře}
+Budou popsány hlavní funkční požadavky, například registrace zařízení,
+správa uživatelů, odesílání příkazů a sledování stavu headsetů. Kapitola
+zachytí také základní scénáře administrátora a běžného uživatele.
+
+\chapter{Architektura systému}
+Kapitola vysvětlí rozdělení systému na webový frontend, FastAPI backend,
+databázi a Android aplikace Orbit Agent a Orbit Setup. Popíše jejich
+odpovědnosti, vzájemnou komunikaci a nasazení pomocí Docker Compose.
+
+\chapter{Webová aplikace}
+Tato kapitola představí dashboard pro správu zařízení a uživatelských účtů.
+Zaměří se na přehled jejich stavu, dostupné ovládací prvky, správu aplikací
+na headsetech a zobrazení živého obrazu.
+
+\chapter{Backend a datový model}
+Kapitola popíše REST API, zpracování požadavků a ukládání dat. Představí
+hlavní entity databáze, zejména zařízení, příkazy, párovací žádosti,
+aktualizační balíčky a auditní události.
+
+\chapter{Aplikace Orbit Agent a Orbit Setup}
+Budou popsány role obou Android aplikací: Setup slouží ke konfiguraci
+a párování, zatímco Agent zajišťuje běh na headsetu, komunikaci s backendem
+a vykonávání podporovaných operací. Kapitola uvede také jejich vztah
+k oprávnění Device Owner.
+
+\chapter{Párování a zabezpečení}
+Kapitola projde proces párování headsetu, ověření dočasným PINem a následné
+uložení bezpečnostního PINu. Vysvětlí ochranu přihlašování, relací a citlivých
+údajů a shrne požadavky na bezpečné nasazení, zejména použití HTTPS.
+
+\chapter{Komunikace, ovládání a aktualizace}
+Budou popsány pravidelné heartbeat zprávy, fronta příkazů a přenos obrazu
+přes WebRTC. Kapitola se bude věnovat také distribuci aktualizací Agenta
+z GitHub Releases a jejich ověření před instalací.
+
+\chapter{Nasazení a provoz}
+Kapitola uvede požadavky na prostředí, spuštění služeb pomocí Docker Compose
+a základní provozní nastavení. Zmíní persistentní data, důležité proměnné
+prostředí a zásady, které je nutné dodržet před produkčním nasazením.
+
+\chapter{Testování}
+Tato kapitola shrne způsob ověřování jednotlivých částí systému a představí
+automatizované testy backendu. Doplní prostor pro popis ručních zkoušek
+na webovém rozhraní a fyzickém headsetu.
+
+\chapter{Závěr a další rozvoj}
+Závěr zhodnotí dosažené cíle a současná omezení prototypu. Navrhne možné
+navazující práce, například další rozvoj doručování příkazů, databázové
+migrace nebo rozšíření podpory správy zařízení.
+
+\end{document}
