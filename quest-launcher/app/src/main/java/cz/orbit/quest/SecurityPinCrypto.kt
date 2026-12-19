@@ -109,24 +109,27 @@ object SecurityPinCrypto {
     private fun decryptWithDeviceKey(ciphertext: ByteArray): ByteArray {
         val keyStore = keyStore()
         var decryptionError: GeneralSecurityException? = null
+        // Some Android Keystore implementations support only SHA-1 for OAEP's MGF1 digest.
         return listOf(RSA_KEY_ALIAS, LEGACY_RSA_KEY_ALIAS).firstNotNullOfOrNull { alias ->
             val privateKey = keyStore.getKey(alias, null) as? PrivateKey ?: return@firstNotNullOfOrNull null
-            try {
-                val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-                cipher.init(
-                    Cipher.DECRYPT_MODE,
-                    privateKey,
-                    OAEPParameterSpec(
-                        "SHA-256",
-                        "MGF1",
-                        MGF1ParameterSpec.SHA256,
-                        PSource.PSpecified.DEFAULT,
-                    ),
-                )
-                cipher.doFinal(ciphertext)
-            } catch (error: GeneralSecurityException) {
-                decryptionError = error
-                null
+            listOf(MGF1ParameterSpec.SHA256, MGF1ParameterSpec.SHA1).firstNotNullOfOrNull { mgf1Digest ->
+                try {
+                    val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+                    cipher.init(
+                        Cipher.DECRYPT_MODE,
+                        privateKey,
+                        OAEPParameterSpec(
+                            "SHA-256",
+                            "MGF1",
+                            mgf1Digest,
+                            PSource.PSpecified.DEFAULT,
+                        ),
+                    )
+                    cipher.doFinal(ciphertext)
+                } catch (error: GeneralSecurityException) {
+                    decryptionError = error
+                    null
+                }
             }
         } ?: throw (decryptionError ?: IllegalStateException("Klíč headsetu pro dešifrování chybí."))
     }

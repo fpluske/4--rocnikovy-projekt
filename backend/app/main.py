@@ -382,7 +382,8 @@ def encrypt_pin_for_device(pin: str, encoded_key: str) -> str:
     encrypted_pin = load_device_public_key(encoded_key).encrypt(
         pin.encode("utf-8"),
         padding.OAEP(
-            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            # Quest 2's Android Keystore fails OAEP with MGF1-SHA256.
+            mgf=padding.MGF1(algorithm=hashes.SHA1()),
             algorithm=hashes.SHA256(),
             label=None,
         ),

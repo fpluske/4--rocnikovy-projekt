@@ -45,7 +45,7 @@ class SecurityPinTests(unittest.TestCase):
         return self.private_key.decrypt(
             base64.b64decode(ciphertext),
             padding.OAEP(
-                mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                mgf=padding.MGF1(algorithm=hashes.SHA1()),
                 algorithm=hashes.SHA256(),
                 label=None,
             ),
@@ -95,6 +95,15 @@ class SecurityPinTests(unittest.TestCase):
         self.assertIsInstance(result, PairingSecurityPinRead)
         self.assertNotIn("123456", result.encrypted_pin)
         self.assertEqual(self.decrypt_pin(result.encrypted_pin), "123456")
+        with self.assertRaises(ValueError):
+            self.private_key.decrypt(
+                base64.b64decode(result.encrypted_pin),
+                padding.OAEP(
+                    mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                    algorithm=hashes.SHA256(),
+                    label=None,
+                ),
+            )
 
     def test_pairing_cannot_be_confirmed_until_admin_configures_security_pin(self) -> None:
         pairing = PairingRequest(
@@ -199,7 +208,7 @@ class SecurityPinTests(unittest.TestCase):
             attacker_key.decrypt(
                 base64.b64decode(result.security_pin_ciphertext),
                 padding.OAEP(
-                    mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                    mgf=padding.MGF1(algorithm=hashes.SHA1()),
                     algorithm=hashes.SHA256(),
                     label=None,
                 ),
@@ -225,7 +234,7 @@ class SecurityPinTests(unittest.TestCase):
         nonce = self.private_key.decrypt(
             base64.b64decode(challenge.encrypted_nonce),
             padding.OAEP(
-                mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                mgf=padding.MGF1(algorithm=hashes.SHA1()),
                 algorithm=hashes.SHA256(),
                 label=None,
             ),
@@ -287,7 +296,7 @@ class SecurityPinTests(unittest.TestCase):
         nonce = self.private_key.decrypt(
             base64.b64decode(challenge.encrypted_nonce),
             padding.OAEP(
-                mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                mgf=padding.MGF1(algorithm=hashes.SHA1()),
                 algorithm=hashes.SHA256(),
                 label=None,
             ),
