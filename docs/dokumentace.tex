@@ -1,93 +1,747 @@
-\documentclass[a4paper,12pt,oneside]{report}
+\documentclass[12pt,a4paper,oneside]{report}
 
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-\usepackage[czech]{babel}
+\usepackage{lmodern}
 \usepackage{graphicx}
 \usepackage{hyperref}
 
+\linespread{1.25}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{1}
+
+\hypersetup{
+	unicode=true,
+	colorlinks=true,
+	linkcolor=black,
+	citecolor=blue,
+	urlcolor=blue,
+	pdftitle={Orbit Quest Management -- závěrečná studijní práce},
+	pdfauthor={František Pluške},
+	hypertexnames=false
+}
+
+
+\newcommand{\projekt}{Orbit Quest Management}
+\newcommand{\skola}{Střední škola průmyslová a umělecká, Opava}
+\newcommand{\authorname}{František Pluške}
+\newcommand{\trida}{IT4}
+\newcommand{\skolnirok}{2026--2027}
+
 \begin{document}
 
+\pagestyle{empty}
+
 \begin{titlepage}
-\thispagestyle{empty}
-\centering
-\vspace*{0.5cm}
+	{\fontfamily{phv}\selectfont
+		\begin{center}
+			{\large\skola}\\[0.075\textheight]
+			{\bfseries\LARGE ZÁVĚREČNÁ STUDIJNÍ PRÁCE}\\[0.25cm]
+			{\bfseries\large Dokumentace}\\[0.075\textheight]
+			{\bfseries\Huge \projekt}\\[0.4cm]
+			{\Large Webová správa a vzdálené ovládání Meta Quest headsetů}\\[0.06\textheight]
+			\includegraphics[width=0.28\linewidth]{../frontend/public/logo.png}\\[0.02\textheight]
+		\end{center}
 
-\includegraphics[width=0.78\textwidth]{skola-logo.jpg}
-
-\vspace{1.4cm}
-
-\includegraphics[width=0.22\textwidth]{../frontend/public/logo.png}
-
-\vspace{0.8cm}
-
-{\Huge\bfseries Orbit Quest Management\par}
-\vspace{0.4cm}
-{\Large Dokumentace ročníkového projektu\par}
-
-\vfill
-
-{\large František Pluške\par}
-\vspace{0.3cm}
-{\large \today\par}
+		\begin{table}[h!]
+			\begin{tabular}{ll}
+				\textbf{Autor:} & \authorname\\
+				\textbf{Obor:} & 18-20-M/01 Informační technologie\\
+				\textbf{} & počítačové sítě a programování\\
+				\textbf{Třída:} & \trida\\
+				\textbf{Školní rok:} & \skolnirok
+			\end{tabular}
+		\end{table}
+	}
 \end{titlepage}
 
-\tableofcontents
+\cleardoublepage
+\pagenumbering{roman}
 
-\chapter{Úvod}
-Kapitola představí účel projektu Orbit Quest Management a problém, který řeší:
-centralizovanou správu headsetů Meta Quest. Stručně vymezí rozsah prototypu,
-jeho hlavní uživatele a cíle dokumentace.
+{\noindent\large\bfseries Poděkování}\\[0.5em]
+Děkuji Základní škole a mateřské škole Bolatice za možnost vyvíjet a ověřovat
+aplikaci na jejich zařízeních. Tato příležitost mi umožnila pracovat s reálným
+využitím projektu a lépe porozumět potřebám jeho uživatelů.
+
+\vspace*{0.48\textheight}
+
+{\noindent\large\bfseries Prohlášení}\\[0.5em]
+Prohlašuji, že jsem závěrečnou práci vypracoval samostatně a uvedl veškeré použité
+informační zdroje. Souhlasím, aby tato studijní práce byla použita pouze k výukovým a
+prezentačním účelům na \skola.
+
+\vfill
+{\noindent V Opavě dne \_\_. \_\_. \_\_\_\_}\\
+\hfill
+\begin{minipage}{6cm}
+	\centering
+	\vspace{1cm}
+	\rule{\linewidth}{0.4pt}\\
+\end{minipage}
+
+\clearpage
+
+{\noindent\Large\bfseries Abstrakt}\\[0.5em]
+Projekt \projekt{} je prototyp informačního systému určeného ke správě Meta
+Quest headsetů. Umožňuje evidovat zařízení, zobrazovat jejich stav, párovat
+nové headsety, spravovat uživatele a skupiny, odesílat vzdálené příkazy,
+přenášet živý obraz a distribuovat aktualizace agentové aplikace.
+
+Systém se skládá z webového rozhraní naprogramovaného v Reactu, backendu
+FastAPI s databází SQLite a dvou Android aplikací pro headset. Backend poskytuje
+REST API, správu relací, WebRTC signalizaci a auditní historii. Android aplikace
+Orbit Agent běží na headsetu, odesílá heartbeat a vykonává příkazy; aplikace
+Orbit Setup zajišťuje první párování.
+
+Projekt je připraven k nasazení přes Docker Compose. Důležitou částí řešení
+je zabezpečení: hesla se ukládají jako kryptografické hashe, citlivá nastavení
+se šifrují, párování používá dočasný PIN a veřejně-šifrování přes RSA a
+administrátorské operace jsou odděleny od běžných uživatelů.
+
+\vspace{18pt}
+{\noindent\large\bfseries Klíčová slova}\\[0.5em]
+Meta Quest, Android, FastAPI, React, SQLite, Docker, WebRTC, párování, správa zařízení
+
+\vspace{1.5cm}
+{\noindent\Large\bfseries Abstract}\\[0.5em]
+\projekt{} is a prototype information system for managing Meta Quest headsets.
+It provides device inventory, status monitoring, headset pairing, user and
+device-group management, remote commands, live streaming and distribution of
+agent application updates.
+
+The system consists of a React web interface, a FastAPI backend with SQLite,
+and two Android applications running on the headsets. The backend provides REST
+API endpoints, session handling, WebRTC signaling and an audit history.
+Orbit Agent sends heartbeats and executes commands, while Orbit Setup performs
+the initial pairing process.
+
+Docker Compose is used for deployment. The implementation emphasizes security:
+passwords are cryptographically hashed, sensitive settings are encrypted,
+pairing uses a temporary PIN and RSA encryption, and administrative operations
+are separated from regular user permissions.
+
+\vspace{18pt}
+{\noindent\large\bfseries Keywords}\\[0.5em]
+Meta Quest, Android, FastAPI, React, SQLite, Docker, WebRTC, pairing, device management
+
+\tableofcontents
+\listoftables
+\listoffigures
+
+\cleardoublepage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+\pagestyle{plain}
+
+\chapter*{Úvod}
+\addcontentsline{toc}{chapter}{Úvod}
+Správa většího počtu virtuálních headsetů může být časově náročná, pokud se
+nastavení, aktualizace, stav baterie nebo ovládání řeší na každém zařízení
+samostatně. U headsetů Meta Quest se problémy mohou týkat například přihlášení
+uživatele, spuštění aplikace, uzamčení zařízení, aktualizace aplikace Orbit Agent
+nebo zjištění stavu operačního systému.
+
+Cílem mé závěrečné studijní práce bylo vytvořit centralizovaný prototyp systému
+\projekt{}. Webová aplikace umožňuje administrátorovi i běžnému uživateli sledovat
+zaregistrované headsety a odesílat podporované příkazy. Backend ukládá zařízení,
+uživatele, skupiny, příkazy a auditní události. Android aplikace na headsetu
+komunikuje se serverem a realizuje operace, které jsou povolené Android API a
+oprávněním Device Owner.
+
+Teoretická část vysvětluje principy webových systémů, REST API, databázové
+správy, zásady zabezpečení a komunikace přes HTTP a WebRTC. Praktická část
+popisuje architekturu, model dat, implementaci párování, vzdáleného ovládání,
+aktualizací a nasazení. V závěru jsou uvedeny dosažené cíle, omezení prototypu
+a možné další rozvojové kroky.
+
+\chapter{Teoretická východiska}
+
+\section{Správa mobilních a speciálních zařízení}
+Správa zařízení, označovaná jako Mobile Device Management, představuje
+centralizovaný postup evidence, sledování a ovládání koncových zařízení.
+U osobních zařízení se nejčastěji řeší zásady hesel, šifrování, vzdálené
+zamykání a odebrání pracovního profilu. U vlastního Android zařízení může
+správce využít režim Device Owner, který poskytuje větší kontrolu nad
+systémovými nastaveními.
+
+Projekt není univerzální MDM řešení. Zaměřuje se na vlastní headsety Meta Quest
+a na omezenou množinu operací: stav baterie a síťového připojení, seznam
+aplikací, spouštění a zastavení aplikací, uzamčení režimu, restart, aktualizaci
+agenta a přenos obrazu.
+
+\section{Databázové webové aplikace}
+Moderní webová aplikace odděluje uživatelské rozhraní od aplikačního serveru.
+Frontend zpracovává uživatelskou interakci a zadává HTTP požadavky. Backend
+ověřuje přihlášení a oprávnění, vykonává aplikační pravidla a ukládá data.
+Relace se vyhodnocují na serveru a výsledky se předávají ve formátu JSON.
+
+Jádro projektu používá architekturu tří vrstev:
+\begin{itemize}
+	\item prezentační vrstvu tvoří React a CSS,
+	\item aplikační vrstvu tvoří FastAPI a obslužné funkce,
+	\item datovou vrstvu tvoří SQLAlchemy modely a SQLite databáze.
+\end{itemize}
+
+\section{REST API a JSON}
+REST je architektonický styl, který používá standardní HTTP metody. Metoda
+\texttt{GET} slouží k čtení dat, \texttt{POST} k vytvoření nebo akci,
+\texttt{PATCH} k částečné změně a \texttt{DELETE} k odstranění. Projekt využívá
+Pydantic schémata pro kontrolu vstupních i výstupních dat. Neplatný vstup je
+odmítnut ještě před změnou databáze.
+
+\section{Autentizace, autorizace a role}
+Autentizace potvrzuje identitu uživatele, například ověřením hesla nebo přihlášením
+přes adresářovou službu. Autorizační rozhodnutí určuje, co je uživateli po
+autentizaci dovoleno. Projekt rozlišuje role \texttt{admin} a \texttt{user}.
+Administrátor spravuje uživatele, bezpečnostní nastavení a skupiny. Běžný uživatel
+může sledovat zařízení a odesílat běžné ovládací příkazy, ale nesmí měnit seznam
+zařízení.
+
+Přihlášení používá HttpOnly cookie. Session token není předáván přímo JavaScriptu,
+backend ho ověřuje u chráněných endpointů. Při lokálním přihlášení je heslo
+uloženo jako hash přes \texttt{pbkdf2}; neukládá se v plaintextu.
+
+\section{Párování a asymetrická kryptografie}
+Párování musí ověřit, že nový headset patří do správné administrativní domény.
+Projekt proto používá čtyřmístný dočasný PIN zobrazený na headsetu a správce ho
+potvrdí ve webovém rozhraní. Bezpečnostní PIN administrátora se ukládá šifrovaně.
+
+Ke šifrování PINu pro konkrétní headset se používá RSA klíčový pár uložený
+v Android Keystore. Server drží veřejný klíč, šifruje jím šestimístný PIN a
+zašifrovaný text zasílá headsetu. Soukromý klíč zůstává na zařízení a není
+odesílán na server.
+
+\section{WebRTC a přenos obrazu}
+WebRTC umožňuje navázat přímé spojení mezi prohlížečem a headsetem pro přenos
+živého obrazu. SDP nabízí a odpovědi a ICE kandidáty popisují parametry spojení
+a dostupné síťové cesty. Backend zde funguje jako signalizační relay přes
+WebSocket a obrazová data mu neprocházejí.
+
+Ve složitějších sítích může být nutný TURN server. Projekt umožňuje předat
+konfiguraci ICE/STUN/TURN pomocí proměnné prostředí \texttt{WEBRTC\_ICE\_SERVERS}.
+
+\chapter{Použité technologie}
+
+\section{Python a FastAPI}
+Backend je naprogramovaný v Pythonu pomocí frameworku FastAPI. Framework
+automaticky vytváří OpenAPI dokumentaci, ověřuje vstupy Pydantic schématy a
+umožňuje deklarativní routery. Uvicorn běží uvnitř Docker kontejneru.
+
+\section{SQLAlchemy a SQLite}
+SQLAlchemy představuje databázové tabulky třídami a vztahy umožňuje modelovat
+pomocí typovaných Python objektů. Výchozí SQLite databáze je uložená v Docker
+volume \texttt{orbit-data}. SQLite je vhodný pro prototyp a jednoinstanční
+nasazení. Pro větší paralelní provoz lze změnit \texttt{DATABASE\_URL} na
+podporovanou relační databázi.
+
+\section{React a prohlížečové technologie}
+Frontend je vytvořen jako jednostránková aplikace v Reactu. Komunikace probíhá
+pomocí \texttt{fetch}, WebSocket využívá relaci \texttt{/api/webrtc/\{device\_id\}}
+a živý obraz zobrazuje WebRTC API prohlížeče. Rozhraní pracuje s tmavým i
+světlým vzhledem a stav na serveru automaticky periodicky obnovuje.
+
+\section{Android a Kotlin}
+Orbit Agent i Orbit Setup jsou Android projekty napsané v Kotlinu. Hlavní modul
+Android manifestu obsahuje oprávnění pro síť, foreground služby, mediální
+projekci, aktualizaci aplikací a správu zařízení. Projekt použíává knihovnu
+Google WebRTC pro přenos obrazovky a pomocné zprávy.
+
+\section{Docker a Docker Compose}
+Docker odděluje backend, frontend a persistentní data od hostitelského systému.
+Docker Compose definuje dvě aplikace a pojmenované volume. Lokální sestavení
+provádí \texttt{docker compose up --build}; předpřipravené image lze stáhnout
+z GitHub Container Registry pomocí souboru \texttt{docker-compose.packages.yml}.
 
 \chapter{Požadavky a uživatelské scénáře}
-Budou popsány hlavní funkční požadavky, například registrace zařízení,
-správa uživatelů, odesílání příkazů a sledování stavu headsetů. Kapitola
-zachytí také základní scénáře administrátora a běžného uživatele.
+
+\section{Funkční požadavky}
+\begin{table}
+	\centering
+	\begin{tabular}{p{28mm}p{105mm}}
+		\hline
+		Identifikátor & Požadavek \\
+		\hline
+		F1 & Administrátor vytvoří první účet a následně spravuje místní i adresářové uživatele. \\
+		F2 & Uživatel se přihlásí, systém rozlišuje role a chrání administrátorské endpointy. \\
+		F3 & Headset se zaregistruje pomocí potvrzeného párování nebo ručního vytvoření administrátorem. \\
+		F4 & Agent pravidelně zasílá stav baterie, aplikace, stavu obrazu a systému. \\
+		F5 & Uživatel odešle restart, vypnutí, zamčení, odemčení nebo spuštění aplikace. \\
+		F6 & Administrátor může vytvářet a upravovat skupiny zařízení. \\
+		F7 & Web zobrazí živý obraz nebo odešle obraz z webového prohlížeče na headset. \\
+		F8 & Administrátor nastaví bezpečnostní PIN a aktualizaci Orbit Agenta. \\
+		F9 & Backend vede auditní události o registraci, párování, příkazech a heartbeatovi. \\
+		\hline
+	\end{tabular}
+	\caption{Souhrn hlavních funkčních požadavků}
+\end{table}
+
+\section{Uživatelské role}
+Běžný uživatel má přístup k přehledu zařízení a může odesílat podporované
+ovládací příkazy. Nemůže přidávat nebo mazat zařízení, spravovat uživatele,
+nastavovat bezpečnostní PIN ani spouštět aktualizaci agenta. Administrátor má
+stejný přístup a navíc oprávnění správy uživatelů, skupin, párování a citlivých
+konfigurací.
+
+\section{Scénář registrace zařízení}
+Do aplikace Orbit Setup se zadá HTTPS URL backendu a název headsetu. Orbit Setup
+vygeneruje čtyřmístný PIN, nonce a RSA klíč. Odešle discovery žádost a začne
+kontrolovat její stav. Administrátor ve webu zadá PIN z obrazovky a potvrdí
+párování. Headset poté stáhne šifrovaný bezpečnostní PIN a označí připojení
+jako spárované.
+
+\section{Scénář vzdáleného ovládání}
+Přihlášený uživatel vybere headset a vytvoří příkaz. Backend vytvoří záznam
+\texttt{queued}, agent ho během několika sekund načte, označí jako
+\texttt{sent} a potom jako \texttt{acknowledged}. Po provedení operace odešle
+stav \texttt{completed} nebo \texttt{failed}. Pokud je předchozí příkaz ještě
+aktivní, backend další příkaz odmítne.
+
+\section{Scénář bezpečného resetu}
+Po resetu připojení musí uživatel zadat bezpečnostní PIN. Po pěti chybných
+pokusech je reset omezen na patnáct minut. Agent při resetu odstraní lokální
+přihlašovací údaje; server zkusí zařízení odebrat pouze tehdy, pokud je možné
+spojení. Lokální reset může uspět i tehdy, pokud server v tu chvíli není dostupný.
 
 \chapter{Architektura systému}
-Kapitola vysvětlí rozdělení systému na webový frontend, FastAPI backend,
-databázi a Android aplikace Orbit Agent a Orbit Setup. Popíše jejich
-odpovědnosti, vzájemnou komunikaci a nasazení pomocí Docker Compose.
+
+\section{Celkové rozdělení}
+\begin{figure}
+	\centering
+	\begin{tabular}{c@{\qquad$\rightarrow$\qquad}c@{\qquad$\rightarrow$\qquad}c@{\qquad$\rightarrow$\qquad}c}
+		Prohlížeč & Nginx & FastAPI & SQLite \\
+		React & Frontend & Backend & databáze
+	\end{tabular}
+	
+	\medskip
+	\begin{tabular}{c@{\qquad}c}
+		Orbit Setup $\rightarrow$ FastAPI & \quad Orbit Agent $\rightarrow$ FastAPI
+	\end{tabular}
+	\caption{Hlavní komponenty systému}
+\end{figure}
+
+Frontend není zodpovědný za aplikační oprávnění. Veškeré administrátorské
+akce backend opakovaně kontroluje podle role uživatele uložené v relaci.
+Agentové endpointy pro discovery a heartbeat mají záměrně oddělený transport,
+protože dashboardová autentizace není použitelná pro každé samostatné spouštění
+služby na headsetu.
+
+\section{Datové toky}
+Změna přes web prochází následující cestou: React formulář ověří základní vstup,
+odesláním HTTP požadavku zavolá FastAPI endpoint, SQLAlchemy zapíše nebo načte
+SQLITE záznam a backend vrátí odpověď ve formátu JSON. Auditní událost se
+typicky ukládá společně se změnou hlavního záznamu.
+
+Orbit Agent periodicky ověří párování, odešle heartbeat a načte všechny čekající
+příkazy. Příkaz se předá \texttt{CommandExecutionService}, který vyvolá
+odpovídající Android API. Stav se do backendu zpět odešle pomocí PATCH endpointu.
+
+\section{Nasazení v Docker Compose}
+Soubor \texttt{docker-compose.yml} definuje služby \texttt{backend} a
+\texttt{frontend}. Backend naslouchá na portu 8000 a frontend přes Nginx na
+portu 8080. Pojmenovaný svazek \texttt{orbit-data} uchovává SQLite databázi a
+stažené aktualizační balíčky.
+
+\begin{verbatim}
+docker compose up --build
+\end{verbatim}
 
 \chapter{Webová aplikace}
-Tato kapitola představí dashboard pro správu zařízení a uživatelských účtů.
-Zaměří se na přehled jejich stavu, dostupné ovládací prvky, správu aplikací
-na headsetech a zobrazení živého obrazu.
+
+\section{Přihlášení a uživatelské rozhraní}
+První otevření aplikace vyžádá vytvoření prvního administrátorského účtu.
+Dokud účet neexistuje, setup endpoint umožní jedno vytvoření. Heslo musí mít
+alespoň dvanáct znaků. Po vytvoření administračního účtu je endpoint uzavřen.
+Další přístup je umožněn relací vytvořenou po přihlášení.
+
+Dashboard obsahuje stav dostupnosti serveru, seznam a přehled zařízení, možnost
+řadit zařízení podle názvu, ID nebo baterie a vícevybrané operace. Rozhraní
+zobrazuje baterii headsetu i ovladačů, Horizon OS, stav aktualizace, poslední
+kontakt a seznam nainstalovaných aplikací.
+
+\section{Přehled zařízení a skupiny}
+Zařízení lze seskupit podle účelu, například školní třídy nebo pracovního
+oddělení. Skupina uchovává vazbu více zařízení a stejný seznam může sloužit
+jako rychlý filtr. Přehled podporuje režim světla a tmy, uložený lokálně
+v prohlížeči.
+
+\section{Ovládací prvky}
+U zařízení je možné:
+\begin{itemize}
+	\item restartovat headset,
+	\item uzamknout nebo odemknout kiosk režim,
+	\item spustit nainstalovanou aplikaci,
+	\item vynuceně zastavit aktuální aplikaci,
+	\item vybrat aktualizaci Orbit Agenta,
+	\item zobrazit seznam aplikací,
+	\item spustit živý přenos obrazu,
+	\item sdílet obraz webového prohlížeče na headset.
+\end{itemize}
+
+Tlačítko vypnutí není implementováno jako veřejný Android příkaz. Nativní API
+neběžného ovládání vypnutí může být dostupné jen v některých režimech a
+implementace proto nepředpokládá spolehlivou funkčnost.
+
+\section{Správa uživatelů a adresáře}
+Administrátor může vytvářet, měnit role a odstraňovat místní uživatele.
+Chráněný první admin nelze odstranit. Místní uživatel může změnit vlastní heslo,
+přičemž staré heslo musí zadat a nové musí mít dvanáct znaků.
+
+Pro LDAP nebo Active Directory lze nastavit server, Base DN, vyhledávací filtr,
+attribut uživatelského jména, bind účet a skupinu administrátorů. Bind heslo se
+ukládá šifrovaně. Volba \texttt{ldaps://} nebo \texttt{ldap://} určuje způsob
+spojení, StartTLS je možné při LDAP spojení.
+
+\section{Živý obraz a sdílení obrazu}
+Z listu zařízení lze vybrat více online headsetů a otevřít jejich živý obraz
+ve společné galerii. Každý přenos lze samostatně ukončit nebo maximalizovat.
+Přenos do headsetu vyžádá výběr obrazovky, okna nebo kartu pomocí
+\texttt{getDisplayMedia()} prohlížeče a přenáší ji přes WebRTC.
 
 \chapter{Backend a datový model}
-Kapitola popíše REST API, zpracování požadavků a ukládání dat. Představí
-hlavní entity databáze, zejména zařízení, příkazy, párovací žádosti,
-aktualizační balíčky a auditní události.
+
+\section{REST API}
+Backend implementuje funkční oblasti určené název skupin, autentizaci,
+zařízení, skupiny, příkazy, události, párování, aktualizace a WebRTC.
+Dokumentace OpenAPI je dostupná na \texttt{/docs}.
+
+\begin{table}
+	\centering
+	\begin{tabular}{p{32mm}p{28mm}p{75mm}}
+		\hline
+		Metoda a cesta & Oblast & Účel \\
+		\hline
+		GET /api/health & systém & kontrola dostupnosti backendu \\
+		POST /api/auth/login & autentizace & místní nebo adresářové přihlášení \\
+		POST /api/auth/logout & autentizace & ukončení relace \\
+		GET /api/devices & zařízení & seznam headsetů \\
+		POST /api/devices/heartbeat & agent & stav a informace z headsetu \\
+		POST /api/devices/\{id\}/commands & příkazy & vytvoření vzdáleného příkazu \\
+		PATCH /api/devices/\{id\}/commands/\{command\_id\} & agent & změna stavu příkazu \\
+		POST /api/pairing/discover & párování & vytvoření discovery žádosti \\
+		POST /api/pairing/\{id\}/confirm & administrace & potvrzení párování \\
+		WS /api/webrtc/\{id\} & WebRTC & přeposílání signalizačních zpráv \\
+		\hline
+	\end{tabular}
+	\caption{Vybrané endpointy backendu}
+\end{table}
+
+\section{Databázový model}
+Hlavní entita \texttt{Device} reprezentuje headset. Uchovává název, sériové
+číslo, model, stav, baterii, verzi Horizon OS, IP adresu, aktuální aplikaci,
+seznam nainstalovaných aplikací a čas posledního kontaktu. Entita
+\texttt{Command} představuje jednotlivou akci a uchovává stav a payload.
+Entita \texttt{AuditEvent} obsahuje neměnný aplikační záznam událostí.
+
+\begin{figure}
+	\centering
+	\begin{tabular}{ccc}
+		\textbf{DeviceGroup} & \textbf{Device} & \textbf{PairingRequest} \\
+		1:M & 1:N & 1:1 \\
+		& \textbf{Command} & \\
+		& \textbf{AuditEvent} &
+	\end{tabular}
+	\caption{Zjednodušený vztah hlavních datových entit}
+\end{figure}
+
+Dalšími entitami jsou \texttt{User}, \texttt{DirectoryAuthConfig},
+\texttt{SecurityPinConfig} a \texttt{UpdatePackage}. Výchozí SQLite tabulky
+jsou při startu vytvořeny pomocí \texttt{Base.metadata.create\_all}. Před
+produkční nasazení je vhodné přejít na verziované migrace, například Alembic.
+
+\section{Životní cyklus příkazu}
+\[
+\texttt{queued} \rightarrow \texttt{sent} \rightarrow
+\texttt{acknowledged} \rightarrow
+\left[
+\texttt{completed} \,\middle|\, \texttt{failed}
+\right]
+\]
+
+Pro každý typ příkazu backend kontroluje, zda zařízení není právě zpracování
+předchozího příkazu. Aktualizace je povolena pouze administrátorem a je
+dostupná jen při ověřeném staženém balíčku.
 
 \chapter{Aplikace Orbit Agent a Orbit Setup}
-Budou popsány role obou Android aplikací: Setup slouží ke konfiguraci
-a párování, zatímco Agent zajišťuje běh na headsetu, komunikaci s backendem
-a vykonávání podporovaných operací. Kapitola uvede také jejich vztah
-k oprávnění Device Owner.
+
+\section{Orbit Setup}
+Orbit Setup slouží k prvním nastavením. Umožňuje zadat backendovou URL,
+označení headsetu a spustit párování. Aplikace generuje nonce a čtyřmístný PIN,
+provede HTTPS požadavek na \texttt{/api/pairing/discover} a každé tři sekundy
+kontroluje stav párovací žádosti.
+
+Po potvrzení stáhne zašifrovaný bezpečnostní PIN, uloží stav párování a předá
+nastavení agentovi. Při opětovném spuštění se párovaný stav již neprovádí
+znovu, ale URL a ID zařízení se načtou z lokálního SharedPreferences.
+
+\section{Orbit Agent}
+Orbit Agent je foreground služba, která:
+\begin{itemize}
+	\item každých deset sekund odesílá heartbeat,
+	\item každých pět sekund zjišťuje nové příkazy,
+	\item zjišťuje stav obrazovky a vyhodnocuje standby,
+	\item určuje aktuální a nainstalované aplikace,
+	\item zpracovává WebRTC přenosy,
+	\item zobrazuje stav aktualizace,
+	\item obnovuje uzamčenou kiosk obrazovku.
+\end{itemize}
+
+Heartbeat obsahuje sériové číslo, stav baterie, nabíjení, ovladače, verzi Horizon
+OS, očekávající systémovou aktualizaci, aktuální aplikaci a seznam aplikací.
+Backend po přijetí nastaví zařízení jako online nebo standby a uloží čas
+posledního kontaktu.
+
+\section{Device Owner a kiosk režim}
+Při uzamčení pomocí Lock Task režimu uživatel nemůže přecházet do jiných
+aplikací. Agent kontroluje zamčenou aktivitu a pokud uživatel o aplikaci odejde,
+pokusí se ji obnovit. Funkčnost předpokládá, že aplikace byla řádně provisionována
+jako Device Owner. Systémové aplikace jsou chráněny před ukončením.
+
+\section{Vlastnosti hlavní aktivita}
+Hlavní aktivita zobrazuje stav párování, bezpečnostní reset, aktualizační
+průběh a ovládací prvky. V případě pokročilé media projekce může zobrazení
+vyžadovat potvrzení uživatele. Zrušení sdílení zastaví MediaProjection i
+WebRTC videozdroj.
 
 \chapter{Párování a zabezpečení}
-Kapitola projde proces párování headsetu, ověření dočasným PINem a následné
-uložení bezpečnostního PINu. Vysvětlí ochranu přihlašování, relací a citlivých
-údajů a shrne požadavky na bezpečné nasazení, zejména použití HTTPS.
+
+\section{Párovací proces}
+\begin{enumerate}
+	\item Headset vytvoří náhodný nonce a čtyřmístný PIN.
+	\item Android Keystore vytvoří pár RSA klíčů.
+	\item Setup odešle název, sériové číslo, model, PIN digest, nonce a veřejný klíč.
+	\item Backend uloží žádost s expirací po pěti minutách.
+	\item Administrátor zadá PIN z obrazovky a server jeho hodnotu ověří.
+	\item Backend vytvoří nebo obnoví zařízení a aktualizuje veřejný klíč.
+	\item Headset stáhne PIN zašifrovaný svým veřejným klíčem a uloží ho šifrovaně.
+\end{enumerate}
+
+Dočasný PIN se používá pouze k potvrzení. Dlouhodobý bezpečnostní PIN je
+správce nastaven zvlášť a server ho šifruje pomocí \texttt{AUTH\_SECRET}.
+Společnostem je doporučeno nasazení za HTTPS reverse proxy.
+
+\section{Ochrana hesel a relací}
+Lokální hesla se neukládají jako plaintext. Session cookie je HttpOnly a její
+bezpečnostní režim lze produkčně zapnout proměnnou
+\texttt{AUTH\_COOKIE\_SECURE=true}. \texttt{AUTH\_SECRET} musí být stabilní,
+dostatečně dlouhá náhodná hodnota. Jeho změnou ztrácí platnost relace a
+dešifrování uložených hesel i bezpečnostního PINu může selhat.
+
+\section{Ochrana adresářových údajů}
+Konfigurace LDAP nebo Active Directory uchovává bind heslo šifrovaně.
+Přihlášení přes adresář nemusí používat plaintextové heslo na backendové
+straně, ale heslo se předá autentizační knihovně pro ověření na LDAP serveru.
+TLS certifikát serveru se standardně ověřuje.
+
+\section{Bezpečnost resetu a odebrání}
+Lokální bezpečnostní PIN limituje reset připojení. Pět chybných pokusů zamkne
+reset na patnáct minut. Při odebrání zařízení ve webu server uzamkne záznam;
+headset odebrání zjistí při dalším heartbeatu a místně vymaže párování.
+
+Vlastní odebrání zařízení je chráněno výzvou. Server vytvoří kryptografickou
+výzvu, zašifruje ji veřejným RSA klíčem zařízení a device agenta musí potvrdit
+držení soukromého klíče. Tato cesta vyžaduje HTTPS.
+
+\section{Doporučení nasazení}
+\begin{itemize}
+	\item použít HTTPS pro web i API,
+	\item nastavit stabilní \texttt{AUTH\_SECRET},
+	\item nastavit \texttt{AUTH\_COOKIE\_SECURE=true},
+	\item nepublikovat databázi přímo na veřejnou síť,
+	\item pravidelně zálohovat Docker volume \texttt{orbit-data},
+	\item nepoužívat výchozí heslo nebo výchozí \texttt{AUTH\_SECRET},
+	\item používáním LDAP nastavit důvěryhodnou CA.
+\end{itemize}
 
 \chapter{Komunikace, ovládání a aktualizace}
-Budou popsány pravidelné heartbeat zprávy, fronta příkazů a přenos obrazu
-přes WebRTC. Kapitola se bude věnovat také distribuci aktualizací Agenta
-z GitHub Releases a jejich ověření před instalací.
+
+\section{Heartbeat a offline stav}
+Orbit Agent posílá \texttt{POST /api/devices/heartbeat} každých deset sekund.
+Při příjmu backend aktualizuje stav, baterii, aplikace a čas posledního kontaktu.
+Pokud uživatel vypne obrazovku, agent posílá stav \texttt{standby}; po probuzení
+se stav vrátí na \texttt{online}. Pokud agent neodesílá novou zprávu déle než
+30 sekund, dashboard zařízení označí jako offline.
+
+\section{Fronta příkazů}
+Frontend vytvoří příkaz přes REST API. Agent ho načte z
+\texttt{/api/devices/\{id\}/commands}, označí jako odeslaný a spustí
+odpovídající Kotlin operaci. Restart může být dokončen až při dalším heartbeatu,
+kdy backend zpracuje oznámené nové spuštění.
+
+Tato architektura podporuje krátkodobé výpadky: fronta příkazu zůstává v databázi,
+ale neumožňuje paralelní spuštění dvou příkazů na jednom zařízení.
+
+\section{Aktualizace Orbit Agenta}
+Backend každou hodinu načte nejnovější GitHub Release nastaveného repozitáře.
+Ověří, že asset má název APK, dostupnou velikost, SHA-256 digest a že soubor
+šťastně stáhnul. Soubor uloží do persistentního adresáře, jeho metadata se uloží
+do \texttt{UpdatePackage}.
+
+Orbit Agent stáhne ověřený balíček z backendu, ověří checksum a jako Device Owner
+nainstaluje APK pomocí \texttt{PackageInstaller}. APK musí mít vyšší
+\texttt{versionCode}, stejný podpis jako již nainstalovaný Agent a příslušnou
+verzi. Po instalaci služba restartuje headset.
+
+\begin{verbatim}
+./gradlew :app:assembleRelease \
+  -PorbitVersion=0.2.8 -PorbitVersionCode=2
+\end{verbatim}
+
+\section{WebRTC}
+Backend pouze přeposílá SDP nabídky, odpovědi a ICE kandidáty přes WebSocket.
+Připojení vybírá přímou cestu nebo TURN server podle konfigurace. Hlavní browser
+headset protokol musí uzavřít, i když jeden přenos skončí; uzavření nesmí
+ovlivnit ostatní současné streamy.
+
+\chapter{Datové a bezpečnostní procesy}
+
+\section{Databázová konzistence}
+SQLAlchemy používá session jako krátkou jednotku práce. Transakce se commitují
+po změně modelu a související auditní události. Integrity constraint, například
+unikátní sériové číslo nebo unikátní název skupiny, chrání duplicitní záznamy.
+Při \texttt{IntegrityError} backend provede rollback a vrátí HTTP 409.
+
+\section{Odolnost při výpadku}
+Pokud je backend nedostupný, frontend zůstane u posledního načteného seznamu
+zařízení a přepne indikátor na Server odpojen. Agent heartbeat opakuje pouze
+po dalším periodickém cyklu. Lokální reset zkusí odebrání serveru, ale neblokuje
+lokální smazání párování, pokud server neodpoví.
+
+\section{Omezení soukromí}
+Dashboard neodesílá obrazová data přes FastAPI. Záznamy mohou obsahovat název
+zařízení, IP adresu, aktuální aplikaci a nainstalované aplikace. Při nasazení
+je proto nutné dodržet pravidla správy osobních a provozních údajů.
 
 \chapter{Nasazení a provoz}
-Kapitola uvede požadavky na prostředí, spuštění služeb pomocí Docker Compose
-a základní provozní nastavení. Zmíní persistentní data, důležité proměnné
-prostředí a zásady, které je nutné dodržet před produkčním nasazením.
+
+\section{Požadavky}
+Pro lokální nasazení je potřeba Docker a Docker Compose v2. Android aplikace
+je potřeba sestavit pomocí Gradle a nainstalovat do Meta Quest. Při produkčním
+nasazení se očekává HTTPS doména a persistentní svazek.
+
+\section{Spuštění}
+Služby lze sestavit přímo z repozitáře:
+\begin{verbatim}
+docker compose up --build
+\end{verbatim}
+
+Webová aplikace je dostupná na \texttt{http://localhost:8080}, API dokumentace
+na \texttt{http://localhost:8000/docs} a health endpoint na
+\texttt{http://localhost:8000/api/health}.
+
+\section{Proměnné prostředí}
+\begin{table}
+	\centering
+	\begin{tabular}{p{55mm}p{85mm}}
+		\hline
+		Proměnná & Účel \\
+		\hline
+		DATABASE\_URL & připojení databáze, výchozí SQLite soubor \\
+		AUTH\_SECRET & šifrování relace, adresářového hesla a bezpečnostního PINu \\
+		AUTH\_COOKIE\_SECURE & povolení Secure příznaku při HTTPS \\
+		CORS\_ORIGINS & povolené původní webové domény \\
+		WEBRTC\_ICE\_SERVERS & JSON konfigurace STUN/TURN \\
+		GITHUB\_REPOSITORY & repozitář pro kontrolu aktualizací \\
+		GITHUB\_UPDATE\_INTERVAL\_SECONDS & interval kontroly GitHub Release \\
+		UPDATE\_STORAGE\_DIR & umístění stažených APK souborů \\
+		\hline
+	\end{tabular}
+	\caption{Důležité proměnné prostředí backendu}
+\end{table}
+
+\section{Persistentní data a záloha}
+SQLite soubor i stažené APK jsou umístěny ve svazku \texttt{orbit-data}.
+Příkaz \texttt{docker compose down} zastaví služby a data ponechá. Příkaz
+\texttt{docker compose down -v} odstraní svazek a všechny lokální záznamy.
+Proto by před tímto příkazem měla proběhnout záloha.
+
+\section{Aktualizace nasazení}
+Backendovému Docker obrazu se aktualizace provedou novým sestavením nebo stažením
+image a restartem služby. Aktualizace Android agenta se provádí zvláštní cestou
+GitHub Release a dashboard ji zpřístupní po ověření APK.
 
 \chapter{Testování}
-Tato kapitola shrne způsob ověřování jednotlivých částí systému a představí
-automatizované testy backendu. Doplní prostor pro popis ručních zkoušek
-na webovém rozhraní a fyzickém headsetu.
+
+\section{Automatizované testy backendu}
+Projekt obsahuje Python unittest testy pro adresářovou autentizaci,
+bezpečnostní PIN a aktualizace. Testy resetují databázi pro každý případ a
+ověřují šifrování, oprávnění, chování párování, výběr aktualizace a zpracování
+neplatného checksumu.
+
+\begin{verbatim}
+cd backend
+python -m unittest discover -s tests -v
+\end{verbatim}
+
+\begin{table}
+	\centering
+	\begin{tabular}{p{45mm}p{95mm}}
+		\hline
+		Soubor & Hlavní ověřované případy \\
+		\hline
+		test\_directory\_auth.py & šifrování bind hesla, LDAP přihlášení, StartTLS, skupina administrátorů, kolize místních účtů \\
+		test\_security\_pin.py & šifrování PINu, oprávnění, RSA šifrování pro headset, re-párování, vlastní odebrání \\
+		test\_updates.py & stažení Release, kontrola SHA-256, číselná verze, oprávnění aktualizace, dokončení příkazu \\
+		\hline
+	\end{tabular}
+	\caption{Přehled automatizovaných testů}
+\end{table}
+
+\section{Ruční testování}
+Ruční testování pokrývá přihlašovací obrazovku, vytvoření prvního admina,
+správu uživatelů, přidání zařízení, párování, heartbeat a odeslání příkazů.
+Na reálném headsetu je nutné ověřit Android oprávnění, foreground službu,
+Device Owner provision, Lock Task, WebRTC média, aktualizaci APK a reset
+připojení.
+
+Důležitým kontrolním případem je výpadek serveru: agent nesmí resetovat lokální
+data, pokud se nepodaří HTTPS odebrání; lokální reset může být úspěšný, ale
+hlavní serverový záznam má být po obnovení odstraněn nebo vyřešen další cestou.
+
+\section{Zjištěná omezení}
+Automatizované testy neověřují všechny platformní Android chování. Spolehlivost
+WebRTC závisí na dostupnosti síťových cest a TURN konfigurace. SQLite není
+určené pro nasazení s vysokým počtem souběžných relací. Restart a vypnutí
+závisí na oprávnění a Android buildu zařízení.
 
 \chapter{Závěr a další rozvoj}
-Závěr zhodnotí dosažené cíle a současná omezení prototypu. Navrhne možné
-navazující práce, například další rozvoj doručování příkazů, databázové
-migrace nebo rozšíření podpory správy zařízení.
+Projekt prokazuje, že lze vytvořit centralizovaný systém pro sledování a
+ovládání několika Meta Quest headsetů pomocí webového rozhraní, REST backendu
+a Android agenta. Dosažené funkce zahrnují evidence zařízení, uživatelské
+role, LDAP autentizaci, bezpečné párování, heartbeat, frontu příkazů, Lock Task,
+WebRTC přenosy, aktualizace a auditní události.
+
+Prototyp má jasně vymezený rozsah a není bez dalšího rozšíření vhodný jako
+všeobecné MDM řešení. Dalším krokem je například úplná databázová migrace na
+PostgreSQL pomocí Alembic, rozšíření ACL, plné vzdálené doručování obsahu,
+certifikátové ověření agentů, více backendových instancí a robustní monitorovací
+systém.
+
+\begin{thebibliography}{99}
+	\bibitem{fastapi}
+	FastAPI: Modern, fast Python web framework.
+	\url{https://fastapi.tiangolo.com/}
+
+	\bibitem{sqlalchemy}
+	SQLAlchemy documentation.
+	\url{https://docs.sqlalchemy.org/}
+
+	\bibitem{react}
+	React documentation.
+	\url{https://react.dev/}
+
+	\bibitem{android}
+	Android Developers: enterprise and Device Owner documentation.
+	\url{https://developer.android.com/}
+
+	\bibitem{webrtc}
+	WebRTC documentation.
+	\url{https://webrtc.org/}
+
+	\bibitem{docker}
+	Docker Compose documentation.
+	\url{https://docs.docker.com/compose/}
+\end{thebibliography}
 
 \end{document}
